@@ -627,6 +627,10 @@ static ssize_t mtp_read(struct file *fp, char __user *buf,
 		goto done;
 	}
 
+	cdev = dev->cdev;
+	if (!cdev || !dev->ep_out || !dev->ep_out->desc)
+		return -ENODEV;
+
 	count = usb_ep_align_maybe(cdev->gadget, dev->ep_out, count);
 	if (count > dev->rx_buf_size)
 		return -EINVAL;
