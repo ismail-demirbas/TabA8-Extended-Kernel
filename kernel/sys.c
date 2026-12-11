@@ -1214,18 +1214,21 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	{
 		{
 #if defined(CONFIG_FAKE_UNAME_5_4)
-		strlcpy(tmp.release, "5.4.200", sizeof(tmp.release));
+			strcpy(tmp.release, "5.4.200");
 #elif defined(CONFIG_FAKE_UNAME_5_10)
-		strlcpy(tmp.release, "5.10.200", sizeof(tmp.release));
+			strcpy(tmp.release, "5.10.200");
 #elif defined(CONFIG_FAKE_UNAME_5_15)
-		strlcpy(tmp.release, "5.15.200", sizeof(tmp.release));
+			strcpy(tmp.release, "5.15.200");
 #elif defined(CONFIG_FAKE_UNAME_6_1)
-		strlcpy(tmp.release, "6.1.200", sizeof(tmp.release));
+			strcpy(tmp.release, "6.1.200");
 #elif defined(CONFIG_FAKE_UNAME_6_6)
-		strlcpy(tmp.release, "6.6.200", sizeof(tmp.release));
+			strcpy(tmp.release, "6.6.200");
 #elif defined(CONFIG_FAKE_UNAME_6_12)
-		strlcpy(tmp.release, "6.12.200", sizeof(tmp.release));
+			strcpy(tmp.release, "6.12.200");
 #endif
+			pr_debug("fake uname: %s/%d release=%s\n",
+				 current->comm, current->pid, tmp.release);
+		}
 	}
 #endif
 	up_read(&uts_sem);
