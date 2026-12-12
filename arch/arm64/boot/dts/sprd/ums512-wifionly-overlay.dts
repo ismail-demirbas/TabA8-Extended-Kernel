@@ -1063,9 +1063,3 @@
 #include "Tab_A8/AX6300-OT10-common.dtsi"
 /* Tab A8 code for SR-SL6215-01-233/SR-SL6215-01-208 by sunxunou at 2021/08/02 end*/
 #include "ums512-1h10-sec-common.dtsi"
-&gpu {
-	sprd,dvfs-scene-low = <1>;
-	sprd,dvfs-scene-medium = <2>;
-	sprd,dvfs-scene-high = <3>;
-	sprd,dvfs-scene-extreme = <4>;
-};

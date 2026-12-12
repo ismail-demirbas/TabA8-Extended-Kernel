@@ -1449,3 +1449,11 @@
 		<&pll2 CLK_TWPLL_768M>,
 		<&pll2 CLK_GPLL>;
 };
+
+/ {
+	gpll_oc: gpll-oc {
+		compatible = "sprd,gpll-oc";
+		clocks = <&pll2 CLK_GPLL>;
+		devfreq = <&gpu>;
+	};
+};

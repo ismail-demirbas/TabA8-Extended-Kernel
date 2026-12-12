@@ -144,6 +144,12 @@ config ARM_TEGRA_DEVFREQ
 	  It reads ACTMON counters of memory controllers and adjusts the
 	  operating frequencies and voltages with OPP support.
 
+config DEVFREQ_SPRD_GPLL_OC
+	bool "SPRD GPU GPLL overclock"
+	depends on ARCH_SPRD && PM_DEVFREQ
+	help
+	  Sets GPLL according to the GPU devfreq target.
+
 config SPRD_TOP_DVFS_DEVFREQ
 	bool "Sprd Top-DVFS DEVFREQ Driver"
 	default n

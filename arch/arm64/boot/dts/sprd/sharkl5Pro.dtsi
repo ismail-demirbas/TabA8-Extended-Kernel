@@ -630,6 +630,8 @@
 					614400    750000
 					768000    800000
 					850000    800000
+					900000    800000
+					950000    800000
 					>;
 
 				sprd,dvfs-lists = <
@@ -639,15 +641,17 @@
 					614400  750000    6    1
 					768000  800000    7    1
 					850000  800000    8    1
+					900000  800000    8    1
+					950000  800000    8    1
 					>;
 
 				sprd,dvfs-default = <0>;
 				sprd,qos = <&gpu_qos>;
-				sprd,dvfs-scene-extreme = <3>;
-				sprd,dvfs-scene-high = <2>;
-				sprd,dvfs-scene-medium = <1>;
-				sprd,dvfs-scene-low = <0>;
-				sprd,dvfs-range-max = <4>;
+				sprd,dvfs-scene-extreme = <6>;
+				sprd,dvfs-scene-high = <4>;
+				sprd,dvfs-scene-medium = <3>;
+				sprd,dvfs-scene-low = <2>;
+				sprd,dvfs-range-max = <6>;
 				sprd,dvfs-range-min = <0>;
 			};
 
