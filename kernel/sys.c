@@ -1211,24 +1211,24 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	susfs_spoof_uname(&tmp);
 #endif
 #ifndef CONFIG_FAKE_UNAME_NONE
-	{
-		{
+	if (uid_eq(current_uid(), GLOBAL_ROOT_UID) &&
+	    (!strncmp(current->comm, "bpfloader", 9) ||
+	     !strncmp(current->comm, "netbpfload", 10) ||
+	     !strncmp(current->comm, "netd", 4) ||
+	     !strncmp(current->comm, "uprobestats", 11))) {
 #if defined(CONFIG_FAKE_UNAME_5_4)
-			strcpy(tmp.release, "5.4.200");
+		strlcpy(tmp.release, "5.4.200", sizeof(tmp.release));
 #elif defined(CONFIG_FAKE_UNAME_5_10)
-			strcpy(tmp.release, "5.10.200");
+		strlcpy(tmp.release, "5.10.200", sizeof(tmp.release));
 #elif defined(CONFIG_FAKE_UNAME_5_15)
-			strcpy(tmp.release, "5.15.200");
+		strlcpy(tmp.release, "5.15.200", sizeof(tmp.release));
 #elif defined(CONFIG_FAKE_UNAME_6_1)
-			strcpy(tmp.release, "6.1.200");
+		strlcpy(tmp.release, "6.1.200", sizeof(tmp.release));
 #elif defined(CONFIG_FAKE_UNAME_6_6)
-			strcpy(tmp.release, "6.6.200");
+		strlcpy(tmp.release, "6.6.200", sizeof(tmp.release));
 #elif defined(CONFIG_FAKE_UNAME_6_12)
-			strcpy(tmp.release, "6.12.200");
+		strlcpy(tmp.release, "6.12.200", sizeof(tmp.release));
 #endif
-			pr_debug("fake uname: %s/%d release=%s\n",
-				 current->comm, current->pid, tmp.release);
-		}
 	}
 #endif
 	up_read(&uts_sem);
