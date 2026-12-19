@@ -360,8 +360,6 @@ int mmc_add_card(struct mmc_card *card)
 #ifdef CONFIG_DEBUG_FS
 	mmc_add_card_debugfs(card);
 #endif
-	mmc_init_context_info(card->host);
-
 	card->dev.of_node = mmc_of_find_child_device(card->host, 0);
 
 	device_enable_async_suspend(&card->dev);
@@ -385,10 +383,16 @@ void mmc_remove_card(struct mmc_card *card)
 	u64 total_c_cnt = 0;
 	u64 total_t_cnt = 0;
 	int i = 0;
+	struct mmc_host *host = card->host;
 
 #ifdef CONFIG_DEBUG_FS
 	mmc_remove_card_debugfs(card);
 #endif
+
+	if (host->cqe_enabled) {
+		host->cqe_ops->cqe_disable(host);
+		host->cqe_enabled = false;
+	}
 
 	if (mmc_card_present(card)) {
 		if (mmc_host_is_spi(card->host)) {

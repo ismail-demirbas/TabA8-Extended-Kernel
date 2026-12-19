@@ -238,8 +238,11 @@ int elevator_init(struct request_queue *q, char *name)
 			if (q->tag_set && q->tag_set->flags & BLK_MQ_F_NO_SCHED_BY_DEFAULT)
 				return 0;
 
-			if (q->nr_hw_queues == 1)
-				e = elevator_get(q, "mq-deadline", false);
+			if (q->nr_hw_queues == 1) {
+				e = elevator_get(q, CONFIG_DEFAULT_IOSCHED, false);
+				if (!e)
+					e = elevator_get(q, "mq-deadline", false);
+			}
 			if (!e)
 				return 0;
 		} else
