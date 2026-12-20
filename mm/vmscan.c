@@ -1183,7 +1183,7 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 
 		/* page_update_gen() tried to promote this page? */
 		if (lru_gen_enabled() && !force_reclaim &&
-		    page_mapped(page) && folio_is_referenced(page))
+		    page_mapped(page) && PageReferenced(page))
 			goto keep_locked;
 
 		/* Double the slab pressure for mapped and swapcache pages */
@@ -4832,7 +4832,7 @@ retry:
 		if (skip_retry || PageActive(page) || PageReferenced(page) ||
 		    page_mapped(page) || PageLocked(page) ||
 		    PageDirty(page) || PageWriteback(page)) {
-			__folio_set_lru_refs(page, min(folio_lru_refs(page), LRU_REFS_WORKINGSET));
+			__folio_set_lru_refs(page, folio_lru_refs(page) >= LRU_REFS_WORKINGSET ? LRU_REFS_WORKINGSET : 0);
 			SetPageActive(page);
 			continue;
 		}
