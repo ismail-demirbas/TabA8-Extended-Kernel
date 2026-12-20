@@ -7,6 +7,7 @@
  */
 
 #include <linux/mman.h>
+#include <linux/mm_inline.h>
 #include <linux/pagemap.h>
 #include <linux/syscalls.h>
 #include <linux/mempolicy.h>
@@ -393,10 +394,13 @@ static int madvise_cold_or_pageout_pte_range(pmd_t *pmd,
 			tlb_remove_pmd_tlb_entry(tlb, pmd, addr);
 		}
 
-		ClearPageReferenced(page);
+		if (!lru_gen_enabled())
+			ClearPageReferenced(page);
 		test_and_clear_page_young(page);
 		if (pageout) {
 			if (!isolate_lru_page(page)) {
+				if (lru_gen_enabled())
+					__folio_set_lru_refs(page, folio_lru_refs(page) >= LRU_REFS_WORKINGSET ? LRU_REFS_WORKINGSET : 0);
 				if (PageUnevictable(page))
 					putback_lru_page(page);
 				else
@@ -467,10 +471,13 @@ regular_page:
 			tlb_remove_tlb_entry(tlb, pte, addr);
 		}
 
-		ClearPageReferenced(page);
+		if (!lru_gen_enabled())
+			ClearPageReferenced(page);
 		test_and_clear_page_young(page);
 		if (pageout) {
 			if (!isolate_lru_page(page)) {
+				if (lru_gen_enabled())
+					__folio_set_lru_refs(page, folio_lru_refs(page) >= LRU_REFS_WORKINGSET ? LRU_REFS_WORKINGSET : 0);
 				if (PageUnevictable(page))
 					putback_lru_page(page);
 				else

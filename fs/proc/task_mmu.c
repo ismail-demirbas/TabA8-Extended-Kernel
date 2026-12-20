@@ -1313,7 +1313,8 @@ static int clear_refs_pte_range(pmd_t *pmd, unsigned long addr,
 		/* Clear accessed and referenced bits. */
 		pmdp_test_and_clear_young(vma, addr, pmd);
 		test_and_clear_page_young(page);
-		ClearPageReferenced(page);
+		if (!lru_gen_enabled())
+			ClearPageReferenced(page);
 out:
 		spin_unlock(ptl);
 		return 0;
@@ -1341,7 +1342,8 @@ out:
 		/* Clear accessed and referenced bits. */
 		ptep_test_and_clear_young(vma, addr, pte);
 		test_and_clear_page_young(page);
-		ClearPageReferenced(page);
+		if (!lru_gen_enabled())
+			ClearPageReferenced(page);
 	}
 	pte_unmap_unlock(pte - 1, ptl);
 	cond_resched();

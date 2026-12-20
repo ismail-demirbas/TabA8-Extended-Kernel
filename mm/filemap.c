@@ -10,6 +10,7 @@
  * the NFS filesystem used to do this differently, for example)
  */
 #include <linux/export.h>
+#include <linux/mm_inline.h>
 #include <linux/compiler.h>
 #include <linux/dax.h>
 #include <linux/fs.h>
@@ -1019,7 +1020,7 @@ static inline int wait_on_page_bit_common(wait_queue_head_t *q,
 	int ret = 0;
 
 	if (bit_nr == PG_locked &&
-	    !PageUptodate(page) && PageWorkingset(page)) {
+	    !PageUptodate(page) && folio_is_workingset(page)) {
 		if (!PageSwapBacked(page))
 			delayacct_thrashing_start();
 		psi_memstall_enter(&pflags);
