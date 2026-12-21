@@ -459,7 +459,7 @@ static void allocate_zstd(void)
 {
 	zstd_parameters params;
 
-	big_oops_buf_sz = (psinfo->bufsize * 100) / 45;
+	big_oops_buf_sz = psinfo->bufsize * 5;
 	big_oops_buf = kmalloc(big_oops_buf_sz, GFP_KERNEL);
 	params = zstd_get_params(PSTORE_ZSTD_LEVEL, big_oops_buf_sz);
 	zstd_cws_sz = zstd_cctx_workspace_bound(&params.cParams);
