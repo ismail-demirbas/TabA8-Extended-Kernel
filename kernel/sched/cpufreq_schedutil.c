@@ -330,6 +330,7 @@ static unsigned long sugov_get_util(unsigned long *max, int cpu)
 	util += irq;
 
 	util = boosted_cpu_util(cpu, util);
+	util = uclamp_rq_util(rq, util);
 
 	return min(util, max_cap);
 }
@@ -365,6 +366,7 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, unsigned long *util,
 			       unsigned long *max)
 {
 	unsigned int boost_util, boost_max;
+	unsigned long boost;
 
 	if (!sg_cpu->iowait_boost)
 		return;
@@ -382,10 +384,10 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, unsigned long *util,
 	boost_util = sg_cpu->iowait_boost;
 	boost_max = sg_cpu->iowait_boost_max;
 
-	if (*util * boost_max < *max * boost_util) {
-		*util = boost_util;
-		*max = boost_max;
-	}
+	boost = div_u64((u64)boost_util * *max, boost_max);
+	boost = uclamp_rq_util(cpu_rq(sg_cpu->cpu), boost);
+	if (*util < boost)
+		*util = boost;
 }
 
 #ifdef CONFIG_NO_HZ_COMMON

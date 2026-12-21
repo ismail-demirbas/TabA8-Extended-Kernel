@@ -344,6 +344,13 @@ struct task_group {
 #endif
 
 	struct cfs_bandwidth cfs_bandwidth;
+
+#ifdef CONFIG_UCLAMP_TASK_GROUP
+	unsigned int uclamp_req_min;
+	unsigned int uclamp_req_cap;
+	unsigned int uclamp_min;
+	unsigned int uclamp_cap;
+#endif
 };
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
@@ -716,6 +723,13 @@ extern void rto_push_irq_work_func(struct irq_work *work);
  * (such as the load balancing or the thread migration code), lock
  * acquire operations must be ordered by ascending &runqueue.
  */
+#ifdef CONFIG_UCLAMP_TASK_GROUP
+struct uclamp_bucket {
+	unsigned int tasks;
+	unsigned int value;
+};
+#endif
+
 struct rq {
 	/* runqueue lock: */
 	raw_spinlock_t lock;
@@ -725,6 +739,11 @@ struct rq {
 	 * remote CPUs use both these fields when doing load calculation.
 	 */
 	unsigned int nr_running;
+#ifdef CONFIG_UCLAMP_TASK_GROUP
+	struct uclamp_bucket uclamp_bucket[UCLAMP_CNT][UCLAMP_BUCKETS];
+	unsigned int uclamp_min;
+	unsigned int uclamp_cap;
+#endif
 #ifdef CONFIG_NUMA_BALANCING
 	unsigned int nr_numa_running;
 	unsigned int nr_preferred_running;
@@ -2225,6 +2244,43 @@ static inline u64 irq_time_read(int cpu)
 #endif /* CONFIG_IRQ_TIME_ACCOUNTING */
 
 #ifdef CONFIG_CPU_FREQ
+#ifdef CONFIG_UCLAMP_TASK_GROUP
+DECLARE_STATIC_KEY_FALSE(sched_uclamp_used);
+
+static inline void uclamp_task_range(struct task_struct *p, struct task_group *tg,
+				     unsigned long *lo, unsigned long *hi)
+{
+	unsigned long tg_lo = READ_ONCE(tg->uclamp_min);
+	unsigned long tg_hi = SCHED_CAPACITY_SCALE - READ_ONCE(tg->uclamp_cap);
+
+	*lo = p->uclamp_req[UCLAMP_MIN].value;
+	*hi = SCHED_CAPACITY_SCALE - p->uclamp_req[UCLAMP_MAX].value;
+	*lo = clamp(*lo, tg_lo, tg_hi);
+	*hi = clamp(*hi, tg_lo, tg_hi);
+}
+
+
+static inline unsigned long uclamp_rq_util(struct rq *rq, unsigned long util)
+{
+	unsigned long lo, hi;
+
+	if (!static_branch_unlikely(&sched_uclamp_used))
+		return util;
+
+	lo = READ_ONCE(rq->uclamp_min);
+	hi = SCHED_CAPACITY_SCALE - READ_ONCE(rq->uclamp_cap);
+	if (lo >= hi)
+		return lo;
+
+	return clamp(util, lo, hi);
+}
+#else
+static inline unsigned long uclamp_rq_util(struct rq *rq, unsigned long util)
+{
+	return util;
+}
+#endif
+
 DECLARE_PER_CPU(struct update_util_data __rcu *, cpufreq_update_util_data);
 
 /**

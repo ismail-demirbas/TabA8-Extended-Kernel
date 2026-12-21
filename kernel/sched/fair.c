@@ -5370,7 +5370,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	 * utilization updates, so do it here explicitly with the IOWAIT flag
 	 * passed.
 	 */
-	if (p->in_iowait)
+	if (p->in_iowait && schedtune_prefer_idle(p) > 0)
 		cpufreq_update_util(rq, SCHED_CPUFREQ_IOWAIT);
 
 	for_each_sched_entity(se) {
@@ -6871,7 +6871,23 @@ boosted_task_util(struct task_struct *task)
 
 	trace_sched_boost_task(task, util, margin);
 
-	return util + margin;
+	util += margin;
+
+#ifdef CONFIG_UCLAMP_TASK_GROUP
+	if (static_branch_unlikely(&sched_uclamp_used)) {
+		struct task_group *tg;
+		unsigned long lo, hi;
+
+		rcu_read_lock();
+		tg = task_group(task);
+		uclamp_task_range(task, tg, &lo, &hi);
+		rcu_read_unlock();
+
+		util = lo >= hi ? lo : clamp(util, lo, hi);
+	}
+#endif
+
+	return util;
 }
 
 static unsigned long capacity_spare_without(int cpu, struct task_struct *p)
@@ -7454,6 +7470,7 @@ static int start_cpu(struct task_struct *p, bool boosted)
 static inline int find_best_target(struct task_struct *p, int *backup_cpu,
 				   bool prefer_idle, bool prefer_active)
 {
+	struct task_struct *curr_tsk;
 	unsigned long best_idle_min_cap_orig = ULONG_MAX;
 	unsigned long min_util = boosted_task_util(p);
 	unsigned long target_capacity = ULONG_MAX;
@@ -7646,6 +7663,13 @@ static inline int find_best_target(struct task_struct *p, int *backup_cpu,
 	 *   a) ACTIVE CPU: target_cpu
 	 *   b) IDLE CPU: best_idle_cpu
 	 */
+	if (target_cpu != -1 && !idle_cpu(target_cpu) &&
+			best_idle_cpu != -1) {
+		curr_tsk = READ_ONCE(cpu_rq(target_cpu)->curr);
+		if (curr_tsk && schedtune_task_boost_rcu_locked(curr_tsk))
+			target_cpu = best_idle_cpu;
+	}
+
 	if (target_cpu == -1) {
 		if (best_idle_cpu != -1)
 			target_cpu = best_idle_cpu;
@@ -8083,12 +8107,25 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int sd_flag, int wake_f
 	rcu_read_lock();
 
 	if (sd_flag & SD_BALANCE_WAKE) {
+		int _wake_cap = wake_cap(p, cpu, prev_cpu);
+		int _cpus_allowed = cpumask_test_cpu(cpu, &p->cpus_allowed);
+
+		if (_cpus_allowed) {
+			bool about_to_idle = sysctl_sched_sync_hint_enable &&
+				wake_affine_idle(sd, p, cpu, prev_cpu, sync);
+
+			if (!_wake_cap && about_to_idle) {
+				rcu_read_unlock();
+				return cpu;
+			}
+		}
+
 		record_wakee(p);
 		want_energy = wake_energy(p, prev_cpu, sd_flag, wake_flags);
 		want_affine = !want_energy &&
 			      !wake_wide(p, sibling_count_hint) &&
-			      !wake_cap(p, cpu, prev_cpu) &&
-			      cpumask_test_cpu(cpu, &p->cpus_allowed);
+			      !_wake_cap &&
+			      _cpus_allowed;
 	}
 
 	for_each_domain(cpu, tmp) {
