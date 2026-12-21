@@ -39,6 +39,13 @@ config PSTORE_LZ4_COMPRESS
         select LZ4_DECOMPRESS
         help
           This option enables LZ4 compression algorithm support.
+
+config PSTORE_ZSTD_COMPRESS
+	bool "ZSTD"
+	select ZSTD_COMPRESS
+	select ZSTD_DECOMPRESS
+	help
+	  This option enables ZSTD compression algorithm support.
 endchoice
 
 config PSTORE_CONSOLE

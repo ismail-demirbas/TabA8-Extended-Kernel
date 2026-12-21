@@ -37,6 +37,10 @@
 #ifdef CONFIG_PSTORE_LZ4_COMPRESS
 #include <linux/lz4.h>
 #endif
+#ifdef CONFIG_PSTORE_ZSTD_COMPRESS
+#include <linux/zstd.h>
+#include <linux/mm.h>
+#endif
 #include <linux/string.h>
 #include <linux/timer.h>
 #include <linux/slab.h>
@@ -82,7 +86,7 @@ static char *backend;
 #define WINDOW_BITS 12
 #define MEM_LEVEL 4
 static struct z_stream_s stream;
-#else
+#elif defined(CONFIG_PSTORE_LZO_COMPRESS) || defined(CONFIG_PSTORE_LZ4_COMPRESS)
 static unsigned char *workspace;
 #endif
 
@@ -403,6 +407,79 @@ static const struct pstore_zbackend backend_lz4 = {
 };
 #endif
 
+#ifdef CONFIG_PSTORE_ZSTD_COMPRESS
+#define PSTORE_ZSTD_LEVEL 9
+static void *zstd_cws;
+static void *zstd_dws;
+static size_t zstd_cws_sz;
+
+static int compress_zstd(const void *in, void *out, size_t inlen, size_t outlen)
+{
+	zstd_parameters params = zstd_get_params(PSTORE_ZSTD_LEVEL, big_oops_buf_sz);
+	zstd_cctx *cctx = zstd_init_cctx(zstd_cws, zstd_cws_sz);
+	size_t ret;
+
+	if (!cctx)
+		return -EIO;
+
+	ret = zstd_compress_cctx(cctx, out, outlen, in, inlen, &params);
+	if (zstd_is_error(ret) || ret >= inlen)
+		return -EIO;
+
+	return ret;
+}
+
+static int decompress_zstd(void *in, void *out, size_t inlen, size_t outlen)
+{
+	zstd_dctx *dctx = zstd_init_dctx(zstd_dws, zstd_dctx_workspace_bound());
+	size_t ret;
+
+	if (!dctx)
+		return -EIO;
+
+	ret = zstd_decompress_dctx(dctx, out, outlen, in, inlen);
+	if (zstd_is_error(ret))
+		return -EIO;
+
+	return ret;
+}
+
+static void free_zstd(void)
+{
+	kvfree(zstd_cws);
+	zstd_cws = NULL;
+	kvfree(zstd_dws);
+	zstd_dws = NULL;
+	kfree(big_oops_buf);
+	big_oops_buf = NULL;
+	big_oops_buf_sz = 0;
+}
+
+static void allocate_zstd(void)
+{
+	zstd_parameters params;
+
+	big_oops_buf_sz = (psinfo->bufsize * 100) / 45;
+	big_oops_buf = kmalloc(big_oops_buf_sz, GFP_KERNEL);
+	params = zstd_get_params(PSTORE_ZSTD_LEVEL, big_oops_buf_sz);
+	zstd_cws_sz = zstd_cctx_workspace_bound(&params.cParams);
+	zstd_cws = kvmalloc(zstd_cws_sz, GFP_KERNEL);
+	zstd_dws = kvmalloc(zstd_dctx_workspace_bound(), GFP_KERNEL);
+	if (!big_oops_buf || !zstd_cws || !zstd_dws) {
+		pr_err("No memory for zstd compression; skipping compression\n");
+		free_zstd();
+	}
+}
+
+static const struct pstore_zbackend backend_zstd = {
+	.compress	= compress_zstd,
+	.decompress	= decompress_zstd,
+	.allocate	= allocate_zstd,
+	.free		= free_zstd,
+	.name		= "zstd",
+};
+#endif
+
 static const struct pstore_zbackend *zbackend =
 #if defined(CONFIG_PSTORE_ZLIB_COMPRESS)
 	&backend_zlib;
@@ -410,6 +487,8 @@ static const struct pstore_zbackend *zbackend =
 	&backend_lzo;
 #elif defined(CONFIG_PSTORE_LZ4_COMPRESS)
 	&backend_lz4;
+#elif defined(CONFIG_PSTORE_ZSTD_COMPRESS)
+	&backend_zstd;
 #else
 	NULL;
 #endif
