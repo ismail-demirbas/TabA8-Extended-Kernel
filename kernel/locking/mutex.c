@@ -676,6 +676,24 @@ deadlock:
 	return -EDEADLK;
 }
 
+static inline void walt_mutex_add_waiter(struct mutex_waiter *waiter,
+					 struct mutex *lock)
+{
+#ifdef CONFIG_SCHED_WALT
+	struct mutex_waiter *pos;
+
+	if (!list_empty(&current->mvp_list)) {
+		list_for_each_entry(pos, &lock->wait_list, list) {
+			if (list_empty(&pos->task->mvp_list)) {
+				list_add_tail(&waiter->list, &pos->list);
+				return;
+			}
+		}
+	}
+#endif
+	list_add_tail(&waiter->list, &lock->wait_list);
+}
+
 static inline int __sched
 __ww_mutex_add_waiter(struct mutex_waiter *waiter,
 		      struct mutex *lock,
@@ -685,7 +703,7 @@ __ww_mutex_add_waiter(struct mutex_waiter *waiter,
 	struct list_head *pos;
 
 	if (!ww_ctx) {
-		list_add_tail(&waiter->list, &lock->wait_list);
+		walt_mutex_add_waiter(waiter, lock);
 		return 0;
 	}
 
@@ -783,7 +801,7 @@ __mutex_lock_common(struct mutex *lock, long state, unsigned int subclass,
 
 	if (!use_ww_ctx) {
 		/* add waiting tasks to the end of the waitqueue (FIFO): */
-		list_add_tail(&waiter.list, &lock->wait_list);
+		walt_mutex_add_waiter(&waiter, lock);
 
 #ifdef CONFIG_DEBUG_MUTEXES
 		waiter.ww_ctx = MUTEX_POISON_WW_CTX;

@@ -4,13 +4,15 @@
  * policies)
  */
 
+#include "walt/walt_stats.h"
 #include "sched.h"
+#include <linux/interrupt.h>
 
 #include <linux/slab.h>
 #include <linux/irq_work.h>
 #include "tune.h"
 
-#include "walt.h"
+#include "walt/walt.h"
 
 int sched_rr_timeslice = RR_TIMESLICE;
 int sysctl_sched_rr_timeslice = (MSEC_PER_SEC / HZ) * RR_TIMESLICE;
@@ -1403,7 +1405,113 @@ static void yield_task_rt(struct rq *rq)
 }
 
 #ifdef CONFIG_SMP
+#ifdef CONFIG_SCHED_WALT
+#define WALT_LONG_SOFTIRQ_MASK ((1 << NET_TX_SOFTIRQ) | \
+				(1 << NET_RX_SOFTIRQ) | \
+				(1 << BLOCK_SOFTIRQ) | \
+				(1 << IRQ_POLL_SOFTIRQ) | \
+				(1 << TASKLET_SOFTIRQ))
+
+static bool walt_cpu_may_not_preempt(int cpu)
+{
+	struct task_struct *curr = READ_ONCE(cpu_rq(cpu)->curr);
+
+	if (task_thread_info(curr)->preempt_count & SOFTIRQ_MASK)
+		return true;
+
+	if (!(__IRQ_STAT(cpu, __softirq_pending) & WALT_LONG_SOFTIRQ_MASK))
+		return false;
+
+	return curr == per_cpu(ksoftirqd, cpu) ||
+		(task_thread_info(curr)->preempt_count & HARDIRQ_MASK);
+}
+#endif
+
 static int find_lowest_rq(struct task_struct *task);
+
+#ifdef CONFIG_SCHED_WALT
+unsigned int sysctl_sched_idle_enough;
+unsigned int sysctl_sched_cluster_util_thres_pct;
+unsigned int sysctl_sched_silver_rt_spread;
+unsigned int sysctl_sched_long_running_rt_task_ms;
+DEFINE_PER_CPU(u64, rt_task_arrival_time);
+int sysctl_sched_reduce_affinity[2];
+
+int sched_reduce_affinity_handler(struct ctl_table *table, int write,
+		void __user *buffer, size_t *lenp, loff_t *ppos)
+{
+	static DEFINE_MUTEX(lock);
+	struct task_struct *p;
+	int ret, cpu;
+
+	mutex_lock(&lock);
+
+	if (!write) {
+		rcu_read_lock();
+		p = find_task_by_vpid(sysctl_sched_reduce_affinity[0]);
+		sysctl_sched_reduce_affinity[1] = p ? cpumask_bits(&p->reduce_mask)[0] : 0;
+		rcu_read_unlock();
+	} else {
+		sysctl_sched_reduce_affinity[1] = -1;
+	}
+
+	ret = proc_dointvec(table, write, buffer, lenp, ppos);
+	if (ret || !write || sysctl_sched_reduce_affinity[1] == -1)
+		goto out;
+
+	rcu_read_lock();
+	p = find_task_by_vpid(sysctl_sched_reduce_affinity[0]);
+	if (p) {
+		for_each_possible_cpu(cpu) {
+			if (sysctl_sched_reduce_affinity[1] & BIT(cpu))
+				cpumask_set_cpu(cpu, &p->reduce_mask);
+			else
+				cpumask_clear_cpu(cpu, &p->reduce_mask);
+		}
+	} else {
+		ret = -ESRCH;
+	}
+	rcu_read_unlock();
+out:
+	mutex_unlock(&lock);
+	return ret;
+}
+static int walt_rt_pack_cpu(struct task_struct *p, unsigned int max_rt);
+
+int sched_long_running_rt_task_ms_handler(struct ctl_table *table, int write,
+		void __user *buffer, size_t *lenp, loff_t *ppos)
+{
+	int ret = proc_douintvec(table, write, buffer, lenp, ppos);
+
+	if (sysctl_sched_long_running_rt_task_ms > 0 &&
+	    sysctl_sched_long_running_rt_task_ms < 800)
+		sysctl_sched_long_running_rt_task_ms = 800;
+
+	return ret;
+}
+
+static void walt_check_long_running_rt(struct rq *rq, struct task_struct *p)
+{
+	int cpu = cpu_of(rq);
+	u64 arrival = per_cpu(rt_task_arrival_time, cpu);
+
+	if (!sysctl_sched_long_running_rt_task_ms || !arrival)
+		return;
+
+	if (p->policy != SCHED_FIFO) {
+		per_cpu(rt_task_arrival_time, cpu) = 0;
+		return;
+	}
+
+	if (rq->clock_task - arrival >
+	    (u64)sysctl_sched_long_running_rt_task_ms * NSEC_PER_MSEC) {
+		printk_deferred("RT task %s (%d) runtime > %u ms\n", p->comm,
+				p->pid, sysctl_sched_long_running_rt_task_ms);
+		BUG();
+	}
+}
+#endif
+
 
 static int
 select_task_rq_rt(struct task_struct *p, int cpu, int sd_flag, int flags,
@@ -1416,6 +1524,58 @@ select_task_rq_rt(struct task_struct *p, int cpu, int sd_flag, int flags,
 	if (sd_flag != SD_BALANCE_WAKE && sd_flag != SD_BALANCE_FORK)
 		goto out;
 
+#ifdef CONFIG_SCHED_WALT
+	if (!walt_disabled && !walt_quiet_state && sysctl_sched_sync_hint_enable &&
+	    cpumask_test_cpu(raw_smp_processor_id(), &p->reduce_mask) &&
+	    (flags & WF_SYNC)) {
+		int this_cpu = raw_smp_processor_id();
+		struct rq *this_rq = cpu_rq(this_cpu);
+
+		if (cpu_active(this_cpu) &&
+#ifdef CONFIG_SPRD_CORE_CTL
+		    !cpu_isolated(this_cpu) &&
+#endif
+		    cpumask_test_cpu(this_cpu, &p->cpus_allowed) &&
+		    p->prio <= this_rq->rt.highest_prio.next &&
+		    this_rq->rt.rt_nr_running <= 2) {
+			cpu = this_cpu;
+			goto out;
+		}
+	}
+#endif
+
+#ifdef CONFIG_SCHED_WALT
+	if (!walt_disabled && !walt_quiet_state) {
+		int target = find_lowest_rq(p);
+
+		rcu_read_lock();
+		if (target != -1 &&
+		    (walt_cpu_may_not_preempt(cpu) ||
+		     p->prio < cpu_rq(target)->rt.highest_prio.curr))
+			cpu = target;
+#ifdef CONFIG_SPRD_CORE_CTL
+		if (cpu_isolated(cpu)) {
+			cpumask_t allowed;
+
+			cpumask_andnot(&allowed, &p->cpus_allowed, cpu_isolated_mask);
+			target = cpumask_first_and(&allowed, cpu_active_mask);
+			if (target < nr_cpu_ids)
+				cpu = target;
+		}
+#endif
+		rcu_read_unlock();
+		goto out;
+	}
+#endif
+
+#ifdef CONFIG_SCHED_WALT
+	{
+		int pack = walt_rt_pack_cpu(p, 1);
+
+		if (pack >= 0)
+			return pack;
+	}
+#endif
 	rq = cpu_rq(cpu);
 
 	rcu_read_lock();
@@ -1669,10 +1829,166 @@ static inline unsigned long task_walt_util(struct task_struct *p)
 	return 0;
 }
 
+#ifdef CONFIG_SCHED_WALT
+static unsigned long walt_rt_min_util(struct task_struct *p)
+{
+	unsigned long lo = 0;
+#if defined(CONFIG_CPU_FREQ) && defined(CONFIG_UCLAMP_TASK_GROUP)
+	unsigned long hi;
+
+	if (static_branch_unlikely(&sched_uclamp_used)) {
+		rcu_read_lock();
+		uclamp_task_range(p, task_group(p), &lo, &hi);
+		rcu_read_unlock();
+	}
+#endif
+	return lo;
+}
+
+static unsigned int walt_little_util_pct(void)
+{
+	static unsigned int cached;
+	static u64 stamp;
+	u64 now = sched_clock();
+	unsigned int pct = 0;
+	int cpu;
+
+	if (now - READ_ONCE(stamp) < walt_ravg_window)
+		return READ_ONCE(cached);
+
+	for_each_cpu(cpu, &min_cap_cpu_mask)
+		pct += cpu_util_freq(cpu) * 100 / arch_scale_cpu_capacity(NULL, cpu);
+	pct /= max(cpumask_weight(&min_cap_cpu_mask), 1U);
+
+	WRITE_ONCE(cached, pct);
+	WRITE_ONCE(stamp, now);
+	return pct;
+}
+
+static int walt_rt_pack_cpu(struct task_struct *p, unsigned int max_rt)
+{
+	cpumask_t mask;
+	int cpu, first;
+
+	if (walt_disabled || walt_quiet_state || !sysctl_sched_idle_enough ||
+	    !sysctl_sched_cluster_util_thres_pct)
+		return -1;
+
+	cpumask_and(&mask, cpu_active_mask, &min_cap_cpu_mask);
+#ifdef CONFIG_SPRD_CORE_CTL
+	cpumask_andnot(&mask, &mask, cpu_isolated_mask);
+#endif
+	first = cpumask_first(&mask);
+	if (first >= nr_cpu_ids || !cpumask_test_cpu(first, &p->cpus_allowed))
+		return -1;
+
+	if (walt_little_util_pct() >= sysctl_sched_cluster_util_thres_pct ||
+	    cpu_util_freq(first) >= sysctl_sched_idle_enough ||
+	    task_walt_util(p) >= sysctl_sched_idle_enough)
+		return -1;
+
+	for (cpu = first; cpu < nr_cpu_ids; cpu++) {
+		if (!cpu_active(cpu) || !cpumask_test_cpu(cpu, &p->cpus_allowed) ||
+		    !cpumask_test_cpu(cpu, &p->reduce_mask))
+			continue;
+#ifdef CONFIG_SPRD_CORE_CTL
+		if (cpu_isolated(cpu))
+			continue;
+#endif
+		if (cpu_rq(cpu)->rt.rt_nr_running <= max_rt)
+			return cpu;
+	}
+
+	return -1;
+}
+
+static int walt_rt_find_cpu(struct task_struct *task,
+			    struct cpumask *lowest_mask)
+{
+	unsigned long tutil = task_walt_util(task);
+	unsigned long need = walt_rt_min_util(task);
+	unsigned long best_util = ULONG_MAX;
+	u64 best_cum = U64_MAX;
+	unsigned int best_exit = UINT_MAX;
+	int prev_cpu = task_cpu(task);
+	bool big_first = sysctl_sched_boost == 1;
+	bool best_lt = true;
+	int best = -1;
+	int fit, pass, cpu;
+
+	rcu_read_lock();
+	for (fit = 1; fit >= 0 && best == -1; fit--) {
+		for (pass = 0; pass < 2; pass++) {
+			bool little = (pass == 0) != big_first;
+
+			for_each_cpu(cpu, lowest_mask) {
+				struct task_struct *curr;
+				unsigned long util;
+				unsigned int exit;
+				bool lt;
+				u64 cum;
+
+				if (cpumask_test_cpu(cpu, &min_cap_cpu_mask) != little)
+					continue;
+				if (fit && capacity_orig_of(cpu) < need)
+					continue;
+				if (!cpu_active(cpu) || walt_cpu_high_irqload(cpu))
+					continue;
+#ifdef CONFIG_SPRD_CORE_CTL
+				if (cpu_isolated(cpu))
+					continue;
+#endif
+				util = cpu_util_freq(cpu);
+				if ((util + tutil) * capacity_margin >
+				    capacity_orig_of(cpu) * SCHED_CAPACITY_SCALE)
+					continue;
+
+				curr = READ_ONCE(cpu_rq(cpu)->curr);
+				lt = curr->low_latency || per_cpu(walt_nr_rtg_hp, cpu);
+
+				if (lt && !best_lt)
+					continue;
+				if (lt == best_lt && util > best_util)
+					continue;
+				if (util == best_util && best == prev_cpu)
+					continue;
+
+				exit = idle_cpu(cpu) ?
+					max(idle_get_state_idx(cpu_rq(cpu)), 0) + 1 : 0;
+				cum = cpu_rq(cpu)->cum_window_demand;
+
+				if (cpu != prev_cpu && util == best_util) {
+					if (best_exit < exit)
+						continue;
+					if (best_exit == exit && best_cum < cum)
+						continue;
+				}
+
+				best = cpu;
+				best_util = util;
+				best_exit = exit;
+				best_cum = cum;
+				best_lt = lt;
+			}
+
+			if (best != -1 && !(sysctl_sched_silver_rt_spread &&
+			    !big_first && !pass && !idle_cpu(best)))
+				break;
+		}
+	}
+	rcu_read_unlock();
+
+	return best;
+}
+#endif
+
 static DEFINE_PER_CPU(cpumask_var_t, local_cpu_mask);
 
 static int find_lowest_rq(struct task_struct *task)
 {
+#ifdef CONFIG_SCHED_WALT
+	WALT_INSTR(select_task_rq_rt);
+#endif
 	struct sched_domain *sd;
 	struct cpumask *lowest_mask = this_cpu_cpumask_var_ptr(local_cpu_mask);
 	int this_cpu = smp_processor_id();
@@ -1687,6 +2003,29 @@ static int find_lowest_rq(struct task_struct *task)
 
 	if (!cpupri_find(&task_rq(task)->rd->cpupri, task, lowest_mask))
 		return -1; /* No targets found */
+
+#ifdef CONFIG_SCHED_WALT
+	if (!walt_disabled && !walt_quiet_state && sysctl_sched_use_walt_task_util) {
+		int walt_cpu = walt_rt_pack_cpu(task, 2);
+
+		if (walt_cpu == -1) {
+			cpumask_t reduced;
+
+			if (cpumask_and(&reduced, lowest_mask, &task->reduce_mask))
+				walt_cpu = walt_rt_find_cpu(task, &reduced);
+		}
+		if (walt_cpu == -1)
+			walt_cpu = walt_rt_find_cpu(task, lowest_mask);
+
+		if (walt_cpu != -1)
+			return walt_cpu;
+#ifdef CONFIG_SPRD_CORE_CTL
+		cpumask_andnot(lowest_mask, lowest_mask, cpu_isolated_mask);
+		if (cpumask_empty(lowest_mask))
+			return -1;
+#endif
+	}
+#endif
 
 	if (sched_feat(ENERGY_AWARE)) {
 		int i;
@@ -2032,6 +2371,11 @@ static int rto_next_cpu(struct root_domain *rd)
 		cpu = cpumask_next(rd->rto_cpu, rd->rto_mask);
 
 		rd->rto_cpu = cpu;
+
+#ifdef CONFIG_SPRD_CORE_CTL
+		if (cpu < nr_cpu_ids && cpu_isolated(cpu))
+			continue;
+#endif
 
 		if (cpu < nr_cpu_ids)
 			return cpu;
@@ -2421,6 +2765,10 @@ static inline void watchdog(struct rq *rq, struct task_struct *p) { }
 static void task_tick_rt(struct rq *rq, struct task_struct *p, int queued)
 {
 	struct sched_rt_entity *rt_se = &p->rt;
+
+#ifdef CONFIG_SCHED_WALT
+	walt_check_long_running_rt(rq, p);
+#endif
 
 	update_curr_rt(rq);
 	update_rt_rq_load_avg(rq_clock_task(rq), cpu_of(rq), &rq->rt, 1);

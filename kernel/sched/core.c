@@ -43,7 +43,7 @@
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/sched.h>
-#include "walt.h"
+#include "walt/walt.h"
 #if IS_ENABLED(CONFIG_SEC_DEBUG)
 #include <linux/sec_debug.h>
 #endif
@@ -539,7 +539,25 @@ void resched_cpu(int cpu)
  * selecting an idle CPU will add more delays to the timers than intended
  * (as that CPU's timer base may not be uptodate wrt jiffies etc).
  */
+static int __get_nohz_timer_target(void);
+
 int get_nohz_timer_target(void)
+{
+	int cpu = __get_nohz_timer_target();
+#ifdef CONFIG_SPRD_CORE_CTL
+	int i;
+
+	if (cpu_isolated(cpu)) {
+		for_each_online_cpu(i) {
+			if (!cpu_isolated(i))
+				return i;
+		}
+	}
+#endif
+	return cpu;
+}
+
+static int __get_nohz_timer_target(void)
 {
 	int i, cpu = smp_processor_id();
 	struct sched_domain *sd;
@@ -2362,11 +2380,27 @@ int wake_up_state(struct task_struct *p, unsigned int state)
  */
 static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 {
+#ifdef CONFIG_SCHED_WALT
+	cpumask_setall(&p->reduce_mask);
+	p->period_contrib_run = 0;
+	p->busy_bitmap = 0;
+	p->lrb_flag = 0;
+#endif
 	p->on_rq			= 0;
 
 	p->se.on_rq			= 0;
 	p->se.exec_start		= 0;
 	p->se.sum_exec_runtime		= 0;
+#ifdef CONFIG_SCHED_WALT
+	INIT_LIST_HEAD(&p->mvp_list);
+	p->wpred.wake_up_idle = 0;
+	p->wpred.rtg_hp = 0;
+	p->low_latency = 0;
+	p->task_boost = 0;
+	p->boost_period = 0;
+	p->boost_expires = 0;
+	p->mvp_total			= 0;
+#endif
 	p->se.s_sum_exec_runtime	= 0;
 	p->se.b_sum_exec_runtime	= 0;
 	p->se.prev_sum_exec_runtime	= 0;
@@ -2377,6 +2411,8 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 #endif
 
 	INIT_LIST_HEAD(&p->se.group_node);
+	p->walt_grp = NULL;
+	INIT_LIST_HEAD(&p->walt_grp_list);
 	walt_init_new_task_load(p);
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
@@ -2661,6 +2697,7 @@ void wake_up_new_task(struct task_struct *p)
 	raw_spin_lock_irqsave(&p->pi_lock, rf.flags);
 
 	walt_init_new_task_load(p);
+	walt_grp_sync(p);
 
 	p->state = TASK_RUNNING;
 #ifdef CONFIG_SMP
@@ -2886,6 +2923,7 @@ static struct rq *finish_task_switch(struct task_struct *prev)
 	if (mm)
 		mmdrop(mm);
 	if (unlikely(prev_state == TASK_DEAD)) {
+		walt_grp_task_dead(prev);
 		if (prev->sched_class->task_dead)
 			prev->sched_class->task_dead(prev);
 
@@ -3232,6 +3270,8 @@ unsigned long long task_sched_runtime(struct task_struct *p)
  * This function gets called by the timer code, with HZ frequency.
  * We call it with interrupts disabled.
  */
+void walt_cc_tick(int cpu);
+
 void scheduler_tick(void)
 {
 	int cpu = smp_processor_id();
@@ -3243,10 +3283,14 @@ void scheduler_tick(void)
 
 	rq_lock(rq, &rf);
 
+	walt_cc_tick(cpu_of(rq));
 	walt_set_window_start(rq, &rf);
 	walt_update_task_ravg(rq->curr, rq, TASK_UPDATE,
 			walt_ktime_clock(), 0);
 	update_rq_clock(rq);
+#ifdef CONFIG_SCHED_WALT
+	walt_early_detect(rq);
+#endif
 	curr->sched_class->task_tick(rq, curr, 0);
 	cpu_load_update_active(rq);
 	calc_global_load_tick(rq);
@@ -3262,8 +3306,12 @@ void scheduler_tick(void)
 #endif
 	rq_last_tick_reset(rq);
 
-	if (curr->sched_class == &fair_sched_class)
+	if (curr->sched_class == &fair_sched_class) {
 		check_for_migration(rq, curr);
+#ifdef CONFIG_SCHED_WALT
+		walt_rotate_check(rq);
+#endif
+	}
 }
 
 #ifdef CONFIG_NO_HZ_FULL
@@ -3590,6 +3638,10 @@ static void __sched notrace __schedule(bool preempt)
 #endif
 		rq->nr_switches++;
 		rq->curr = next;
+#ifdef CONFIG_SCHED_WALT
+		per_cpu(rt_task_arrival_time, cpu_of(rq)) =
+			next->policy == SCHED_FIFO ? rq->clock_task : 0;
+#endif
 		/*
 		 * The membarrier system call requires each architecture
 		 * to have a full memory barrier after updating
@@ -5150,6 +5202,19 @@ SYSCALL_DEFINE0(sched_yield)
 	struct rq_flags rf;
 	struct rq *rq;
 
+#ifdef CONFIG_SCHED_WALT
+	{
+		extern unsigned int walt_sched_yield_counter;
+		DECLARE_PER_CPU(unsigned int, walt_yield_to_sleep);
+
+		walt_sched_yield_counter++;
+		if (walt_try_yield()) {
+			this_cpu_inc(walt_yield_to_sleep);
+			return 0;
+		}
+	}
+#endif
+
 	rq = this_rq_lock_irq(&rf);
 
 	schedstat_inc(rq->yld_count);
@@ -6550,6 +6615,10 @@ void __init sched_init(void)
 		rq->avg_irqload = 0;
 		rq->irqload_ts = 0;
 		rq->is_busy = CPU_BUSY_CLR;
+		INIT_LIST_HEAD(&rq->mvp_tasks);
+		rq->nr_mvp = 0;
+		rq->mvp_arrival = 0;
+		rq->mvp_throttle = 0;
 #endif
 
 		INIT_LIST_HEAD(&rq->cfs_tasks);
@@ -7112,8 +7181,10 @@ static void cpu_cgroup_attach(struct cgroup_taskset *tset)
 	struct task_struct *task;
 	struct cgroup_subsys_state *css;
 
-	cgroup_taskset_for_each(task, css, tset)
+	cgroup_taskset_for_each(task, css, tset) {
 		sched_move_task(task);
+		walt_grp_sync(task);
+	}
 }
 
 #ifdef CONFIG_FAIR_GROUP_SCHED

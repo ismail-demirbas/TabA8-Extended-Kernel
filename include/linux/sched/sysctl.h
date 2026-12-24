@@ -2,6 +2,7 @@
 #ifndef _LINUX_SCHED_SYSCTL_H
 #define _LINUX_SCHED_SYSCTL_H
 
+#include <linux/cache.h>
 #include <linux/types.h>
 
 struct ctl_table;
@@ -29,6 +30,16 @@ extern unsigned int sysctl_sched_child_runs_first;
 extern unsigned int sysctl_sched_use_walt_cpu_util;
 extern unsigned int sysctl_sched_use_walt_task_util;
 extern unsigned int sysctl_sched_walt_init_task_load_pct;
+extern unsigned int sysctl_sched_group_upmigrate;
+extern unsigned int sysctl_sched_group_downmigrate;
+extern unsigned int sysctl_sched_capacity_margin_down;
+extern unsigned int sysctl_sched_mvp_prio;
+extern unsigned int sysctl_sched_low_latency_task_threshold;
+struct ctl_table;
+int sched_task_param_handler(struct ctl_table *table, int write,
+			     void __user *buffer, size_t *lenp, loff_t *ppos);
+extern unsigned int sysctl_sched_boost;
+extern unsigned int sysctl_sched_walt_rotate_big_tasks;
 extern unsigned int sysctl_sched_walt_cpu_high_irqload;
 extern unsigned int walt_busy_threshold;
 extern unsigned int sysctl_sched_walt_cross_window_util;
@@ -96,5 +107,33 @@ extern int sysctl_numa_balancing(struct ctl_table *table, int write,
 extern int sysctl_schedstats(struct ctl_table *table, int write,
 				 void __user *buffer, size_t *lenp,
 				 loff_t *ppos);
+
+extern unsigned int sysctl_sched_many_wakeup_threshold;
+
+extern unsigned int sysctl_sched_boost;
+struct ctl_table;
+int walt_set_boost(int type);
+int walt_sched_boost_handler(struct ctl_table *table, int write,
+			     void __user *buffer, size_t *lenp, loff_t *ppos);
+
+extern unsigned int sysctl_sched_idle_enough;
+extern unsigned int sysctl_sched_cluster_util_thres_pct;
+extern unsigned int sysctl_sched_silver_rt_spread;
+extern unsigned int sysctl_sched_long_running_rt_task_ms;
+int sched_long_running_rt_task_ms_handler(struct ctl_table *table, int write,
+		void __user *buffer, size_t *lenp, loff_t *ppos);
+
+extern unsigned int sysctl_sched_max_freq_partial_halt;
+extern unsigned int sysctl_sched_asym_cap_sibling_mask;
+extern int sysctl_sched_reduce_affinity[2];
+int sched_reduce_affinity_handler(struct ctl_table *table, int write,
+		void __user *buffer, size_t *lenp, loff_t *ppos);
+
+extern unsigned int walt_quiet_state;
+extern unsigned int sysctl_sched_lrpb_active_ms[3];
+extern unsigned int sysctl_pipeline_busy_boost_pct;
+extern bool walt_trailblazer_state;
+extern unsigned int sysctl_sched_trailblazer_floor_freq[2];
+extern unsigned int sysctl_sched_enforce_high_irq_cpus;
 
 #endif /* _LINUX_SCHED_SYSCTL_H */

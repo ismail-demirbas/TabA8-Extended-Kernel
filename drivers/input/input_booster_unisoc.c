@@ -1,5 +1,8 @@
 #include <linux/input/input_booster.h>
 #include <linux/pm_qos.h>
+#include <linux/moduleparam.h>
+#include <linux/sched/sysctl.h>
+#include <linux/sched/sysctl.h>
 
 #define LITTLE_CPU_FREQ 1040000
 #define INPUT_BOOSTER_DDR_OPP_NUM 8
@@ -46,6 +49,9 @@ int release_value[MAX_RES_COUNT];
 static struct pm_qos_request cpufreq_little_min_qos;
 static struct pm_qos_request cpufreq_big_min_qos;
 bool ddr_flag = false;
+static unsigned int boost_on_input = 2;
+module_param(boost_on_input, uint, 0644);
+static unsigned int boost_held;
 void ib_set_booster(long* qos_values)
 {
 	int value = -1;
@@ -62,6 +68,9 @@ void ib_set_booster(long* qos_values)
 		case CPUFREQ:
 			pm_qos_update_request(&cpufreq_big_min_qos, value);
 			pm_qos_update_request(&cpufreq_little_min_qos, LITTLE_CPU_FREQ);
+			if (boost_on_input &&
+			    boost_on_input > 0 && !walt_set_boost(boost_on_input))
+				boost_held = boost_on_input;
 			pr_booster("%s :: cpufreq value : %d", __func__, value);
 			break;
 		case DDRFREQ:
@@ -100,6 +109,10 @@ void ib_release_booster(long *rel_flags)
 		case CPUFREQ:
 			pm_qos_update_request(&cpufreq_big_min_qos, PM_QOS_FREQ_MIN_DEFAULT_VALUE);
 			pm_qos_update_request(&cpufreq_little_min_qos, PM_QOS_FREQ_MIN_DEFAULT_VALUE);
+			if (boost_held) {
+				walt_set_boost(-boost_held);
+				boost_held = 0;
+			}
 			pr_booster("%s :: cpufreq value : %d", __func__, value);
 			break;
 		case DDRFREQ:

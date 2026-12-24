@@ -121,6 +121,11 @@ config CPU_FREQ_DEFAULT_GOV_SCHEDUTIL
 	  have a look at the help section of that governor. The fallback
 	  governor will be 'performance'.
 
+config CPU_FREQ_DEFAULT_GOV_WALT
+	bool "walt"
+	depends on SMP && SCHED_WALT
+	select CPU_FREQ_GOV_WALT
+
 endchoice
 
 config CPU_FREQ_GOV_PERFORMANCE
@@ -229,6 +234,12 @@ config INTERACTIVE_TIMER_MODE
 	help
 	  enable 'interactive' cpufreq policy governor with timer mode.
 	  If in doubt, say N.
+
+config CPU_FREQ_GOV_WALT
+	bool "'walt' cpufreq policy governor"
+	depends on CPU_FREQ && SMP && SCHED_WALT
+	select CPU_FREQ_GOV_ATTR_SET
+	select IRQ_WORK
 
 config CPU_FREQ_GOV_SCHEDUTIL
 	bool "'schedutil' cpufreq policy governor"

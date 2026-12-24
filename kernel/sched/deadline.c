@@ -20,7 +20,7 @@
 #include <linux/slab.h>
 #include <uapi/linux/sched/types.h>
 
-#include "walt.h"
+#include "walt/walt.h"
 
 struct dl_bandwidth def_dl_bandwidth;
 

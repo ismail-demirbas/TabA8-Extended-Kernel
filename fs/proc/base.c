@@ -3175,6 +3175,95 @@ static int proc_pid_patch_state(struct seq_file *m, struct pid_namespace *ns,
 static const struct file_operations proc_task_operations;
 static const struct inode_operations proc_task_inode_operations;
 
+#ifdef CONFIG_SCHED_WALT
+static int sched_wake_up_idle_show(struct seq_file *m, void *v)
+{
+	struct task_struct *p = get_proc_task(m->private);
+
+	if (!p)
+		return -ESRCH;
+	seq_printf(m, "%d\n", p->wpred.wake_up_idle);
+	put_task_struct(p);
+	return 0;
+}
+
+static ssize_t sched_wake_up_idle_write(struct file *file,
+					const char __user *buf,
+					size_t count, loff_t *offset)
+{
+	struct task_struct *p;
+	bool val;
+	int err = kstrtobool_from_user(buf, count, &val);
+
+	if (err)
+		return err;
+	p = get_proc_task(file_inode(file));
+	if (!p)
+		return -ESRCH;
+	p->wpred.wake_up_idle = val;
+	put_task_struct(p);
+	return count;
+}
+
+static int sched_wake_up_idle_open(struct inode *inode, struct file *filp)
+{
+	return single_open(filp, sched_wake_up_idle_show, inode);
+}
+
+static const struct file_operations proc_sched_wake_up_idle_operations = {
+	.open		= sched_wake_up_idle_open,
+	.read		= seq_read,
+	.write		= sched_wake_up_idle_write,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+static int sched_group_id_show(struct seq_file *m, void *v)
+{
+	struct task_struct *p = get_proc_task(m->private);
+
+	if (!p)
+		return -ESRCH;
+	seq_printf(m, "%u\n", sched_get_group_id(p));
+	put_task_struct(p);
+
+	return 0;
+}
+
+static ssize_t sched_group_id_write(struct file *file, const char __user *buf,
+				    size_t count, loff_t *ppos)
+{
+	struct task_struct *p;
+	unsigned int id;
+	int ret;
+
+	ret = kstrtouint_from_user(buf, count, 10, &id);
+	if (ret)
+		return ret;
+
+	p = get_proc_task(file_inode(file));
+	if (!p)
+		return -ESRCH;
+	ret = sched_set_group_id(p, id);
+	put_task_struct(p);
+
+	return ret ? ret : count;
+}
+
+static int sched_group_id_open(struct inode *inode, struct file *filp)
+{
+	return single_open(filp, sched_group_id_show, inode);
+}
+
+static const struct file_operations proc_sched_group_id_operations = {
+	.open		= sched_group_id_open,
+	.read		= seq_read,
+	.write		= sched_group_id_write,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+#endif
+
 static const struct pid_entry tgid_base_stuff[] = {
 	DIR("task",       S_IRUGO|S_IXUGO, proc_task_inode_operations, proc_task_operations),
 	DIR("fd",         S_IRUSR|S_IXUSR, proc_fd_inode_operations, proc_fd_operations),
@@ -3188,6 +3277,10 @@ static const struct pid_entry tgid_base_stuff[] = {
 	REG("auxv",       S_IRUSR, proc_auxv_operations),
 	ONE("status",     S_IRUGO, proc_pid_status),
 	ONE("personality", S_IRUSR, proc_pid_personality),
+#ifdef CONFIG_SCHED_WALT
+	REG("sched_group_id", S_IRUGO|S_IWUSR, proc_sched_group_id_operations),
+	REG("sched_wake_up_idle", S_IRUGO|S_IWUSR, proc_sched_wake_up_idle_operations),
+#endif
 	ONE("limits",	  S_IRUGO, proc_pid_limits),
 #ifdef CONFIG_SCHED_DEBUG
 	REG("sched",      S_IRUGO|S_IWUSR, proc_pid_sched_operations),
@@ -3611,6 +3704,10 @@ static const struct pid_entry tid_base_stuff[] = {
 	REG("auxv",      S_IRUSR, proc_auxv_operations),
 	ONE("status",    S_IRUGO, proc_pid_status),
 	ONE("personality", S_IRUSR, proc_pid_personality),
+#ifdef CONFIG_SCHED_WALT
+	REG("sched_group_id", S_IRUGO|S_IWUSR, proc_sched_group_id_operations),
+	REG("sched_wake_up_idle", S_IRUGO|S_IWUSR, proc_sched_wake_up_idle_operations),
+#endif
 	ONE("limits",	 S_IRUGO, proc_pid_limits),
 #ifdef CONFIG_SCHED_DEBUG
 	REG("sched",     S_IRUGO|S_IWUSR, proc_pid_sched_operations),

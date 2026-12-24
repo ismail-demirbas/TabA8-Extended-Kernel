@@ -2108,3 +2108,7 @@ config FAKE_UNAME_6_12
 	bool "6.12.200"
 
 endchoice
+
+config PREEMPTIRQ_LONG
+	bool "Long preempt/irq off detector"
+	depends on PREEMPTIRQ_EVENTS && SYSCTL

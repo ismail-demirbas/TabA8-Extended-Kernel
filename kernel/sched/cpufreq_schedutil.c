@@ -290,6 +290,7 @@ static unsigned long sugov_get_util(unsigned long *max, int cpu)
 	if (!walt_disabled && sysctl_sched_use_walt_cpu_util) {
 		util = cpu_util_freq(cpu);
 		util = boosted_cpu_util(cpu, util);
+		util = uclamp_rq_util(rq, util);
 
 		return min(util, max_cap);
 	}

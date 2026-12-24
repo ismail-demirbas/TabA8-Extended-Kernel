@@ -4,6 +4,8 @@
 
 #define pr_fmt(fmt)	"sprd-core-ctl: " fmt
 
+#include <linux/moduleparam.h>
+#include <linux/sched/core_ctl_notif.h>
 #include <linux/init.h>
 #include <linux/notifier.h>
 #include <linux/cpu.h>
@@ -17,10 +19,12 @@
 #include <linux/suspend.h>
 #include <uapi/linux/sched/types.h>
 #include "sched.h"
-#include "walt.h"
+#include "walt/walt.h"
+#include "walt/walt_smart.h"
 #include <linux/sched/rt.h>
 #include <linux/capability.h>
 #include <linux/pm_qos.h>
+#include "walt/walt_lb.h"
 
 /* ========================= define data struct =========================== */
 enum plug_type {
@@ -51,6 +55,24 @@ struct cluster_data {
 	cpumask_t cpu_mask;
 	unsigned int id;
 	enum set_type settype;
+	unsigned int auto_ctl;
+	unsigned int busy_up_thres;
+	unsigned int busy_down_thres;
+	unsigned int offline_delay_ms;
+	unsigned int auto_min_cpus;
+	unsigned int task_thres;
+	unsigned int min_partial_cpus;
+	unsigned int not_preferred;
+	unsigned int nrrun_cpu_mask;
+	unsigned int nrrun_cpu_misfit_mask;
+	unsigned int nrrun_cpu_min_misfit;
+	unsigned int assist_cpu_mask;
+	unsigned int assist_cpu_misfit_mask;
+	unsigned int assist_cpu_min_misfit;
+	unsigned long giant_ts;
+	bool auto_owned;
+	unsigned long need_ts;
+	cpumask_t busy_mask;
 	spinlock_t pending_lock;
 	struct task_struct *core_ctl_thread;
 	struct list_head lru;
@@ -77,6 +99,9 @@ struct cpu_data {
 struct kobject *isolation_global_kobject;
 static DEFINE_PER_CPU(struct cpu_data, cpu_state);
 static DEFINE_SPINLOCK(state_lock);
+#define AUTO_EVAL_MS 20
+static void auto_eval(struct work_struct *work);
+static DECLARE_DEFERRABLE_WORK(auto_work, auto_eval);
 static LIST_HEAD(cluster_list);
 
 static void wake_up_core_ctl_thread(struct cluster_data *state);
@@ -95,7 +120,7 @@ int ctrl_core_api(struct cpumask *target, int type)
 	unsigned int target_num = cpumask_weight(target);
 	unsigned long flags;
 
-	pr_info("START %s, cpu_id=%u, cpu_num=%u\n",
+	pr_debug("START %s, cpu_id=%u, cpu_num=%u\n",
 		      type == 0 ? "isolate" : "unisolate",
 		      cpumask_first(target), target_num);
 
@@ -129,7 +154,7 @@ int ctrl_core_api(struct cpumask *target, int type)
 			}
 
 			spin_unlock_irqrestore(&state_lock, flags);
-			pr_info("start avtive_cpus=%u, need_cpus=%u\n",
+			pr_debug("start avtive_cpus=%u, need_cpus=%u\n",
 					temp->active_cpus, temp->need_cpus);
 			wake_up_core_ctl_thread(temp);
 			return 0;
@@ -156,7 +181,7 @@ int ctrl_max_min_core_api(unsigned int cpu_num, int type,
 
 	spin_lock_irqsave(&state_lock, flags);
 	list_for_each_entry(temp, &cluster_list, cluster_node) {
-		pr_info("%s:id=%u, type=%d,cpu_num=%u\n",
+		pr_debug("%s:id=%u, type=%d,cpu_num=%u\n",
 			      __func__, temp->id, type, cpu_num);
 		if (temp->active_cpus != temp->need_cpus ||
 		    temp->id != cluster_id)
@@ -354,7 +379,7 @@ static ssize_t store_isolate_cpu_id(struct cluster_data *state,
 
 	state->isolate_cpu_id = val;
 	cpumask_set_cpu(val, target_cpumask);
-	pr_info("isolate weight=%d\n", cpumask_weight(target_cpumask));
+	pr_debug("isolate weight=%d\n", cpumask_weight(target_cpumask));
 	ctrl_core_api(target_cpumask, PLUGOUT);
 	free_cpumask_var(target_cpumask);
 	return count;
@@ -393,7 +418,7 @@ static ssize_t store_unisolate_cpu_id(struct cluster_data *state,
 
 	state->unisolate_cpu_id = val;
 	cpumask_set_cpu(val, target_cpumask);
-	pr_info("unisolate weight=%d\n", cpumask_weight(target_cpumask));
+	pr_debug("unisolate weight=%d\n", cpumask_weight(target_cpumask));
 	ctrl_core_api(target_cpumask, PLUGIN);
 	free_cpumask_var(target_cpumask);
 
@@ -417,6 +442,37 @@ static ssize_t show_unisolate_cpu_id(const struct cluster_data *state,
 	return count;
 }
 
+#define core_ctl_tunable(_name, _lo, _hi)				\
+static ssize_t store_##_name(struct cluster_data *state,		\
+			     const char *buf, size_t count)		\
+{									\
+	unsigned int val;						\
+									\
+	if (kstrtouint(buf, 0, &val) || val < (_lo) || val > (_hi))	\
+		return -EINVAL;						\
+	WRITE_ONCE(state->_name, val);					\
+	return count;							\
+}									\
+static ssize_t show_##_name(const struct cluster_data *state, char *buf)\
+{									\
+	return scnprintf(buf, PAGE_SIZE, "%u\n", state->_name);		\
+}
+
+core_ctl_tunable(auto_ctl, 0, 1)
+core_ctl_tunable(busy_up_thres, 0, 100)
+core_ctl_tunable(busy_down_thres, 0, 100)
+core_ctl_tunable(offline_delay_ms, 0, 10000)
+core_ctl_tunable(auto_min_cpus, 0, state->num_cpus)
+core_ctl_tunable(task_thres, 0, 64)
+core_ctl_tunable(min_partial_cpus, 0, state->num_cpus)
+core_ctl_tunable(not_preferred, 0, 255)
+core_ctl_tunable(nrrun_cpu_mask, 0, 255)
+core_ctl_tunable(nrrun_cpu_misfit_mask, 0, 255)
+core_ctl_tunable(nrrun_cpu_min_misfit, 0, 64)
+core_ctl_tunable(assist_cpu_mask, 0, 255)
+core_ctl_tunable(assist_cpu_misfit_mask, 0, 255)
+core_ctl_tunable(assist_cpu_min_misfit, 0, 64)
+
 struct core_ctl_attr {
 	struct attribute attr;
 	ssize_t (*show)(const struct cluster_data *, char *);
@@ -439,6 +495,20 @@ core_ctl_attr_ro(global_state);
 core_ctl_attr_rw(enable);
 core_ctl_attr_rw(isolate_cpu_id);
 core_ctl_attr_rw(unisolate_cpu_id);
+core_ctl_attr_rw(auto_ctl);
+core_ctl_attr_rw(busy_up_thres);
+core_ctl_attr_rw(busy_down_thres);
+core_ctl_attr_rw(offline_delay_ms);
+core_ctl_attr_rw(auto_min_cpus);
+core_ctl_attr_rw(task_thres);
+core_ctl_attr_rw(min_partial_cpus);
+core_ctl_attr_rw(not_preferred);
+core_ctl_attr_rw(nrrun_cpu_mask);
+core_ctl_attr_rw(nrrun_cpu_misfit_mask);
+core_ctl_attr_rw(nrrun_cpu_min_misfit);
+core_ctl_attr_rw(assist_cpu_mask);
+core_ctl_attr_rw(assist_cpu_misfit_mask);
+core_ctl_attr_rw(assist_cpu_min_misfit);
 
 static struct attribute *default_attrs[] = {
 	&min_cpus.attr,
@@ -449,6 +519,20 @@ static struct attribute *default_attrs[] = {
 	&enable.attr,
 	&isolate_cpu_id.attr,
 	&unisolate_cpu_id.attr,
+	&auto_ctl.attr,
+	&busy_up_thres.attr,
+	&busy_down_thres.attr,
+	&offline_delay_ms.attr,
+	&auto_min_cpus.attr,
+	&task_thres.attr,
+	&min_partial_cpus.attr,
+	&not_preferred.attr,
+	&nrrun_cpu_mask.attr,
+	&nrrun_cpu_misfit_mask.attr,
+	&nrrun_cpu_min_misfit.attr,
+	&assist_cpu_mask.attr,
+	&assist_cpu_misfit_mask.attr,
+	&assist_cpu_min_misfit.attr,
 	NULL
 };
 
@@ -548,6 +632,16 @@ static void try_to_isolate(struct cluster_data *cluster, unsigned int need)
 	 * thread (hotplug).
 	 */
 	spin_lock_irqsave(&state_lock, flags);
+	if (cluster->not_preferred) {
+		int cpu;
+
+		for_each_cpu(cpu, &cluster->cpu_mask) {
+			if (cluster->not_preferred & BIT(cpu))
+				list_move(&per_cpu(cpu_state, cpu).sib,
+					  &cluster->lru);
+		}
+	}
+
 	list_for_each_entry_safe(c, tmp, &cluster->lru, sib) {
 		if (!cluster->max_cpus && cluster->id == 0)
 			break;
@@ -573,13 +667,13 @@ static void try_to_isolate(struct cluster_data *cluster, unsigned int need)
 		}
 		spin_unlock_irqrestore(&state_lock, flags);
 
-		pr_info("Trying to isolate CPU%u\n", c->cpu);
+		pr_debug("Trying to isolate CPU%u\n", c->cpu);
 		if (!sched_isolate_cpu(c->cpu)) {
 			c->isolated_by_us = true;
 			c->isolate_cnt++;
 			move_cpu_lru(c, true);
 			nr_isolated++;
-			pr_info("isolate_success: CPU%u\n", c->cpu);
+			pr_debug("isolate_success: CPU%u\n", c->cpu);
 		} else {
 			pr_err("isolate_fail: CPU%u\n", c->cpu);
 		}
@@ -598,7 +692,7 @@ static void try_to_isolate(struct cluster_data *cluster, unsigned int need)
 
 	spin_unlock_irqrestore(&state_lock, flags);
 
-	pr_info("END %s:active_cpus=%u,need_cpus=%u\n",
+	pr_debug("END %s:active_cpus=%u,need_cpus=%u\n",
 		      __func__, cluster->active_cpus, cluster->need_cpus);
 }
 
@@ -634,13 +728,13 @@ static void try_to_unisolate(struct cluster_data *cluster, unsigned int need)
 
 		spin_unlock_irqrestore(&state_lock, flags);
 
-		pr_info("Trying to unisolate CPU%u\n", c->cpu);
+		pr_debug("Trying to unisolate CPU%u\n", c->cpu);
 		if (!sched_unisolate_cpu(c->cpu)) {
 			c->isolated_by_us = false;
 			c->isolate_cnt--;
 			move_cpu_lru(c, false);
 			nr_unisolated++;
-			pr_info("Unisolate CPU%u success\n", c->cpu);
+			pr_debug("Unisolate CPU%u success\n", c->cpu);
 		} else {
 			pr_err("Unable to unisolate CPU%u\n", c->cpu);
 		}
@@ -659,7 +753,7 @@ static void try_to_unisolate(struct cluster_data *cluster, unsigned int need)
 
 	spin_unlock_irqrestore(&state_lock, flags);
 
-	pr_info("END %s:active_cpus=%u,need_cpus=%u\n",
+	pr_debug("END %s:active_cpus=%u,need_cpus=%u\n",
 		      __func__, cluster->active_cpus, cluster->need_cpus);
 }
 
@@ -668,10 +762,10 @@ static void __ref do_core_ctl(struct cluster_data *cluster)
 	unsigned int need = cluster->need_cpus;
 
 	if (cluster->active_cpus > need) {
-		pr_info("start exec try_to_isolate func\n");
+		pr_debug("start exec try_to_isolate func\n");
 		try_to_isolate(cluster, need);
 	} else if (cluster->active_cpus < need) {
-		pr_info("start exec try_to_unisolate func\n");
+		pr_debug("start exec try_to_unisolate func\n");
 		try_to_unisolate(cluster, need);
 	}
 }
@@ -735,6 +829,7 @@ static int isolate_pm_notifier_block(struct notifier_block *nb,
 	case PM_HIBERNATION_PREPARE:
 	case PM_RESTORE_PREPARE:
 	case PM_SUSPEND_PREPARE:
+		cancel_delayed_work_sync(&auto_work);
 		/*save isolated status before suspend*/
 		cpumask_copy(&resume_mask, cpu_isolated_mask);
 
@@ -746,6 +841,8 @@ static int isolate_pm_notifier_block(struct notifier_block *nb,
 	case PM_POST_SUSPEND:
 		for_each_cpu(cpu, &resume_mask)
 			keep_isolated_status(cpu);
+		queue_delayed_work(system_freezable_wq, &auto_work,
+				   msecs_to_jiffies(AUTO_EVAL_MS));
 		break;
 	default:
 		pr_err("%s: Unknown PM request type!\n", __func__);
@@ -819,6 +916,305 @@ static int __ref cpuhp_core_ctl_offline(unsigned int cpu)
 	return 0;
 }
 
+
+static unsigned int cpu_busy_pct(int cpu)
+{
+	if (idle_cpu(cpu))
+		return 0;
+
+	return cpu_util_freq(cpu) * 100 / max(capacity_orig_of(cpu), 1UL);
+}
+
+static unsigned int nr_avg[NR_CPUS];
+static unsigned int nr_peak[NR_CPUS];
+static unsigned int nr_wakeups;
+
+static void sample_nr(void)
+{
+	static u64 start;
+	u64 now = sched_clock();
+	unsigned int wakeups;
+	int cpu;
+
+	nr_wakeups = 0;
+	for_each_possible_cpu(cpu) {
+		walt_nr_sample(cpu, start, &nr_avg[cpu], &nr_peak[cpu], &wakeups);
+		nr_wakeups += wakeups;
+	}
+	start = now;
+}
+
+#define MAX_NR_THRESHOLD	4
+#define GIANT_OFFLINE_DELAY_MS	300
+
+static unsigned int remote_need(struct cluster_data *c, unsigned int nr_mask,
+				unsigned int misfit_mask,
+				unsigned int min_misfit)
+{
+	unsigned int nr = 0, misfit = 0, running;
+	int cpu;
+
+	for_each_online_cpu(cpu) {
+		if (cpumask_test_cpu(cpu, &c->cpu_mask))
+			continue;
+		running = nr_avg[cpu];
+		if ((nr_mask & BIT(cpu)) && running > 1)
+			nr += running - 1;
+		if ((misfit_mask & BIT(cpu)) && cpu_rq(cpu)->misfit_task_load)
+			misfit++;
+	}
+
+	return nr + (misfit > min_misfit ? misfit : 0);
+}
+
+static unsigned int apply_task_need(struct cluster_data *c, unsigned int busy,
+				    unsigned int nr, unsigned int max_nr)
+{
+	unsigned int nrrun, need;
+
+	nrrun = nr + remote_need(c, c->nrrun_cpu_mask, c->nrrun_cpu_misfit_mask,
+				 c->nrrun_cpu_min_misfit);
+	if (c->task_thres && nrrun >= c->task_thres)
+		return c->num_cpus;
+
+	need = busy + remote_need(c, c->assist_cpu_mask,
+				  c->assist_cpu_misfit_mask,
+				  c->assist_cpu_min_misfit);
+	if (nrrun > need)
+		need++;
+	if (max_nr > MAX_NR_THRESHOLD)
+		need++;
+	if (!c->id) {
+		unsigned int big_nr = 0, big_active = 0;
+		int cpu;
+
+		for_each_online_cpu(cpu) {
+			if (cpumask_test_cpu(cpu, &c->cpu_mask) || cpu_isolated(cpu))
+				continue;
+			big_nr += nr_avg[cpu];
+			big_active++;
+		}
+		if (big_nr > big_active)
+			nr += big_nr - big_active;
+		need = max(need, min(nr, c->num_cpus));
+	}
+
+	return need;
+}
+
+extern bool walt_obet_state;
+
+static unsigned int eval_need(struct cluster_data *c, bool overflow)
+{
+	unsigned int busy = 0, nr = 0, max_nr = 0, need, floor, pct;
+	unsigned int keep, idx = 0;
+	int cpu;
+
+	for_each_cpu(cpu, &c->cpu_mask) {
+		if (!cpu_online(cpu) || cpu_isolated(cpu)) {
+			cpumask_clear_cpu(cpu, &c->busy_mask);
+			continue;
+		}
+
+		pct = cpu_busy_pct(cpu);
+		if (pct >= c->busy_up_thres)
+			cpumask_set_cpu(cpu, &c->busy_mask);
+		else if (pct < c->busy_down_thres)
+			cpumask_clear_cpu(cpu, &c->busy_mask);
+
+		busy += cpumask_test_cpu(cpu, &c->busy_mask);
+		nr += nr_avg[cpu];
+		max_nr = max(max_nr, nr_peak[cpu]);
+	}
+
+	need = apply_task_need(c, busy, nr, max_nr);
+	if (c->id != 0 && overflow)
+		need = max(need, min(c->active_cpus + 1, c->num_cpus));
+
+	if (walt_rotation_enabled())
+		c->giant_ts = jiffies | 1;
+	if (c->giant_ts &&
+	    time_before(jiffies, c->giant_ts +
+			msecs_to_jiffies(GIANT_OFFLINE_DELAY_MS)))
+		need = c->num_cpus;
+
+	if ((READ_ONCE(sysctl_sched_boost) &&
+	     READ_ONCE(sysctl_sched_boost) != 2 &&
+	     READ_ONCE(sysctl_sched_boost) != 3) ||
+	    (c->id != 0 && (walt_pipeline_active() ||
+			    READ_ONCE(walt_obet_state))) ||
+	    walt_quiet_state)
+		need = c->num_cpus;
+
+	floor = max(c->min_cpus, c->auto_min_cpus);
+	need = min(max(need, floor), c->max_cpus);
+	keep = min(need + c->min_partial_cpus, c->max_cpus);
+
+	for_each_cpu(cpu, &c->cpu_mask) {
+		if (idx >= need && idx < keep && cpu_online(cpu) &&
+		    !cpu_isolated(cpu))
+			cpumask_set_cpu(cpu, &walt_partial_mask);
+		else
+			cpumask_clear_cpu(cpu, &walt_partial_mask);
+		if (cpu_online(cpu) && !cpu_isolated(cpu))
+			idx++;
+	}
+
+	return keep;
+}
+
+static unsigned int sbt_enable = 1;
+static unsigned int sbt_pause_cpus;
+static unsigned int sbt_delay_windows;
+module_param(sbt_enable, uint, 0644);
+module_param(sbt_pause_cpus, uint, 0644);
+module_param(sbt_delay_windows, uint, 0644);
+
+#define SBT_BUSY_PCT	20
+#define SBT_UTIL	200
+#define SBT_WAKEUP_LIMIT	45
+
+static bool sbt_active;
+
+bool walt_sbt_on(void)
+{
+	return READ_ONCE(sbt_active);
+}
+
+static void sbt_check(void)
+{
+	static unsigned int paused, windows;
+	unsigned int big_nr = 0, misfit = 0, mask = READ_ONCE(sbt_pause_cpus);
+	unsigned long big_cap = 0;
+	bool sbt = READ_ONCE(sbt_enable);
+	bool big_busy = false;
+	int cpu;
+
+	for_each_online_cpu(cpu) {
+		if (!topology_physical_package_id(cpu)) {
+			if (cpu_busy_pct(cpu) > SBT_BUSY_PCT)
+				sbt = false;
+			misfit += walt_misfit_avg(cpu);
+		} else {
+			big_nr += nr_avg[cpu];
+			big_cap = max(big_cap, capacity_orig_of(cpu));
+			if (cpu_util_freq(cpu) > SBT_UTIL)
+				big_busy = true;
+		}
+	}
+	sbt = sbt && big_nr == 1 && big_nr + misfit == 1 && big_busy &&
+	      big_cap >= 700 && nr_wakeups <= SBT_WAKEUP_LIMIT;
+
+	if (!sbt) {
+		windows = 0;
+		for_each_possible_cpu(cpu)
+			if (paused & BIT(cpu))
+				sched_unisolate_cpu(cpu);
+		paused = 0;
+		WRITE_ONCE(sbt_active, false);
+		return;
+	}
+
+	if (!mask) {
+		WRITE_ONCE(sbt_active, true);
+		return;
+	}
+
+	if (paused || windows++ < READ_ONCE(sbt_delay_windows))
+		return;
+
+	for_each_online_cpu(cpu)
+		if ((mask & BIT(cpu)) && !topology_physical_package_id(cpu) &&
+		    cpu && !sched_isolate_cpu(cpu))
+			paused |= BIT(cpu);
+	WRITE_ONCE(sbt_active, true);
+}
+
+static ATOMIC_NOTIFIER_HEAD(core_ctl_notifier);
+
+void core_ctl_notifier_register(struct notifier_block *n)
+{
+	atomic_notifier_chain_register(&core_ctl_notifier, n);
+}
+EXPORT_SYMBOL_GPL(core_ctl_notifier_register);
+
+void core_ctl_notifier_unregister(struct notifier_block *n)
+{
+	atomic_notifier_chain_unregister(&core_ctl_notifier, n);
+}
+EXPORT_SYMBOL_GPL(core_ctl_notifier_unregister);
+
+static void core_ctl_call_notifier(void)
+{
+	struct core_ctl_notif_data ndata = { 0 };
+
+	if (!rcu_access_pointer(core_ctl_notifier.head))
+		return;
+
+	walt_fill_ta_data(&ndata);
+	atomic_notifier_call_chain(&core_ctl_notifier, 0, &ndata);
+}
+
+static void auto_eval(struct work_struct *work)
+{
+	struct cluster_data *c, *wake[NR_CPUS];
+	unsigned long flags;
+	unsigned int need, nr_wake = 0, i;
+	bool overflow = false;
+	int cpu;
+
+	get_online_cpus();
+	sample_nr();
+	spin_lock_irqsave(&state_lock, flags);
+
+	for_each_online_cpu(cpu) {
+		if (topology_physical_package_id(cpu) == 0 &&
+		    cpu_busy_pct(cpu) >= 80)
+			overflow = true;
+	}
+
+	list_for_each_entry(c, &cluster_list, cluster_node) {
+		if (c->active_cpus != c->need_cpus)
+			continue;
+
+		if (c->auto_ctl && c->enable) {
+			need = eval_need(c, overflow);
+			c->auto_owned = true;
+		} else if (c->auto_owned) {
+			need = c->max_cpus;
+			c->auto_owned = false;
+			cpumask_andnot(&walt_partial_mask, &walt_partial_mask,
+				       &c->cpu_mask);
+		} else {
+			continue;
+		}
+
+		if (need >= c->active_cpus)
+			c->need_ts = jiffies;
+		if (need == c->active_cpus)
+			continue;
+		if (need < c->active_cpus && c->auto_owned &&
+		    time_before(jiffies, c->need_ts +
+				msecs_to_jiffies(c->offline_delay_ms)))
+			continue;
+
+		c->need_cpus = need;
+		c->settype = SETMAX;
+		wake[nr_wake++] = c;
+	}
+
+	spin_unlock_irqrestore(&state_lock, flags);
+	put_online_cpus();
+
+	for (i = 0; i < nr_wake; i++)
+		wake_up_core_ctl_thread(wake[i]);
+
+	core_ctl_call_notifier();
+	sbt_check();
+
+	queue_delayed_work(system_freezable_wq, &auto_work,
+			   msecs_to_jiffies(AUTO_EVAL_MS));
+}
 
 /* ============================ init code ============================== */
 static void insert_cluster_by_cap(struct cluster_data *cluster)
@@ -903,7 +1299,7 @@ static int cluster_init(const struct cpumask *mask)
 		return -ENODEV;
 	}
 
-	pr_info("Creating CPU group %d\n", first_cpu);
+	pr_debug("Creating CPU group %d\n", first_cpu);
 
 	cluster = devm_kzalloc(dev, sizeof(*cluster), GFP_KERNEL);
 	if (!cluster)
@@ -921,6 +1317,12 @@ static int cluster_init(const struct cpumask *mask)
 	cluster->settype = -1;
 	cluster->isolate_cpu_id = -1;
 	cluster->unisolate_cpu_id = -1;
+	cluster->auto_ctl = 1;
+	cluster->busy_up_thres = 60;
+	cluster->busy_down_thres = 30;
+	cluster->offline_delay_ms = 100;
+	cluster->auto_min_cpus = (cluster->id == 0) ? cluster->num_cpus : 0;
+	cluster->need_ts = jiffies;
 	cluster->capacity = capacity_orig_of(first_cpu);
 	INIT_LIST_HEAD(&cluster->lru);
 	spin_lock_init(&cluster->pending_lock);
@@ -1007,7 +1409,7 @@ static int __init core_ctl_init(void)
 	cpuhp_setup_state_nocalls(CPUHP_CORE_CTL_ISOLATION_DEAD,
 				  "core_ctl:dead", NULL,
 				  cpuhp_core_ctl_offline);
-	pr_info("sprd_core_ctl feature start init\n");
+	pr_debug("sprd_core_ctl feature start init\n");
 
 	isolation_global_kobject = kobject_create_and_add("sprd_isolation",
 						&cpu_subsys.dev_root->kobj);
@@ -1043,6 +1445,9 @@ static int __init core_ctl_init(void)
 	if (ret)
 		pr_err("register pm notifier failed %d\n", ret);
 
+	queue_delayed_work(system_freezable_wq, &auto_work,
+			   msecs_to_jiffies(AUTO_EVAL_MS));
+
 	return ret;
 
 cluster_init_error:
@@ -1055,3 +1460,24 @@ out:
 }
 
 late_initcall(core_ctl_init);
+
+bool walt_is_state1(void)
+{
+	struct cluster_data *c;
+	bool any = false;
+	int cpu;
+
+	list_for_each_entry(c, &cluster_list, cluster_node) {
+		if (!c->min_partial_cpus)
+			continue;
+
+		for_each_cpu(cpu, &c->cpu_mask) {
+			any = true;
+			if (!cpu_isolated(cpu) &&
+			    !cpumask_test_cpu(cpu, &walt_partial_mask))
+				return false;
+		}
+	}
+
+	return any;
+}

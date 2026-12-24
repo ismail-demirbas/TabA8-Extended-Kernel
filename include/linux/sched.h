@@ -561,6 +561,28 @@ struct ravg {
 	u32 curr_window, prev_window;
 	u16 active_windows;
 };
+
+#define WALT_BUCKETS		16
+
+struct walt_pred {
+	u64 wake_ts;
+	u64 enq_ts;
+	u8 rtg_hp;
+	u8 wake_up_idle;
+	bool giant;
+	s8 load_boost;
+	u8 unfilter;
+	u8 yield_state;
+	u32 grp_contrib;
+	bool in_grp;
+	u8 yield_slices;
+	u16 demand;
+	u16 mask;
+	u16 hist[RAVG_HIST_SIZE_MAX];
+	u8 bucket[WALT_BUCKETS];
+	u16 coloc_demand;
+	u32 yield_ts;
+};
 #endif
 
 struct sched_rt_entity {
@@ -736,12 +758,14 @@ struct task_struct {
 	const struct sched_class	*sched_class;
 	struct sched_entity		se;
 	struct sched_rt_entity		rt;
-#ifdef CONFIG_UCLAMP_TASK
-	struct uclamp_se		uclamp_req[UCLAMP_CNT];
-	struct uclamp_se		uclamp[UCLAMP_CNT];
-	u64				sched_pad[7];
-#else
-	u64				sched_pad[9];
+#ifdef CONFIG_SCHED_WALT
+	struct ravg ravg;
+	/*
+	 * 'init_load_pct' represents the initial task load assigned to children
+	 * of this task
+	 */
+	u32 init_load_pct;
+	u64 last_sleep_ts;
 #endif
 
 #ifdef CONFIG_CGROUP_SCHED
@@ -1322,6 +1346,33 @@ struct task_struct {
 	struct sysv_sem			sysvsem;
 	struct sysv_shm			sysvshm;
 #endif
+#ifdef CONFIG_UCLAMP_TASK
+	struct uclamp_se		uclamp_req[UCLAMP_CNT];
+	struct uclamp_se		uclamp[UCLAMP_CNT];
+#endif
+#ifdef CONFIG_SCHED_WALT
+	struct walt_pred		wpred;
+	struct walt_rtg			*walt_grp;
+	struct list_head		walt_grp_list;
+	struct list_head		mvp_list;
+	int				mvp_prio;
+	u64				mvp_snap_total;
+	u64				mvp_snap_slice;
+	u64				mvp_total;
+	u8				low_latency;
+	int				task_boost;
+	u64				boost_period;
+	u64				boost_expires;
+#endif
+#ifdef CONFIG_SCHED_WALT
+	cpumask_t			reduce_mask;
+	u32				period_contrib_run;
+	u16				busy_bitmap;
+	u8				lrb_flag;
+#endif
+	u32 walt_curr_window_cpu[8];
+	u32 walt_prev_window_cpu[8];
+	u8 walt_tb_history;
 	struct thread_struct		thread;
 
 	/*
@@ -1331,6 +1382,21 @@ struct task_struct {
 	 * Do not put anything below here!
 	 */
 };
+
+#define WALT_LL_PROCFS		1
+#define WALT_LL_BINDER		2
+#define WALT_LL_PIPELINE	4
+#define TASK_BOOST_STRICT_MAX	3
+#define TASK_BOOST_END		4
+
+#ifdef CONFIG_SCHED_WALT
+bool walt_skip_min_cpu(struct task_struct *p, int cpu);
+void walt_binder_set(struct task_struct *p, bool need_reply, int *saved);
+void walt_binder_restore(struct task_struct *p, int saved);
+#else
+static inline void walt_binder_set(struct task_struct *p, bool need_reply, int *saved) { }
+static inline void walt_binder_restore(struct task_struct *p, int saved) { }
+#endif
 
 static inline struct pid *task_pid(struct task_struct *task)
 {
@@ -1909,6 +1975,11 @@ extern long sched_getaffinity(pid_t pid, struct cpumask *mask);
 
 #ifndef TASK_SIZE_OF
 #define TASK_SIZE_OF(tsk)	TASK_SIZE
+#endif
+
+#ifdef CONFIG_SCHED_WALT
+int sched_set_group_id(struct task_struct *p, unsigned int id);
+unsigned int sched_get_group_id(struct task_struct *p);
 #endif
 
 #endif

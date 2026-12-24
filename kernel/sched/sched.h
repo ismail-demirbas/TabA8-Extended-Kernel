@@ -65,6 +65,10 @@ extern long calc_load_fold_active(struct rq *this_rq, long adjust);
 #ifdef CONFIG_SMP
 extern void cpu_load_update_active(struct rq *this_rq);
 extern void check_for_migration(struct rq *rq, struct task_struct *p);
+#ifdef CONFIG_SCHED_WALT
+extern void walt_rotate_check(struct rq *rq);
+extern int migrate_swap(struct task_struct *, struct task_struct *);
+#endif
 extern void init_sched_groups_capacity(int cpu, struct sched_domain *sd);
 #else
 static inline void cpu_load_update_active(struct rq *this_rq) { }
@@ -898,6 +902,19 @@ struct rq {
 	/* Must be inspected within a rcu lock section */
 	struct cpuidle_state *idle_state;
 	int idle_state_idx;
+#endif
+#ifdef CONFIG_SCHED_WALT
+	u64 pred_runnable_sum;
+	u64 lrb_start;
+	bool ed_active;
+	u64 grp_demand;
+	u64 grp_curr_runnable_sum;
+	u64 grp_prev_runnable_sum;
+	unsigned int nr_giant;
+	struct list_head mvp_tasks;
+	unsigned int nr_mvp;
+	u64 mvp_arrival;
+	u64 mvp_throttle;
 #endif
 };
 
@@ -1802,11 +1819,19 @@ static inline void sched_update_tick_dependency(struct rq *rq)
 static inline void sched_update_tick_dependency(struct rq *rq) { }
 #endif
 
+#ifdef CONFIG_SCHED_WALT
+bool walt_rtgb_active(void);
+void walt_hyst_nr_prod(int cpu, unsigned int prev, unsigned int nr);
+#else
+static inline void walt_hyst_nr_prod(int cpu, unsigned int prev, unsigned int nr) { }
+#endif
+
 static inline void add_nr_running(struct rq *rq, unsigned count)
 {
 	unsigned prev_nr = rq->nr_running;
 
 	rq->nr_running = prev_nr + count;
+	walt_hyst_nr_prod(cpu_of(rq), prev_nr, rq->nr_running);
 
 	if (prev_nr < 2 && rq->nr_running >= 2) {
 #ifdef CONFIG_SMP
@@ -1821,6 +1846,7 @@ static inline void add_nr_running(struct rq *rq, unsigned count)
 static inline void sub_nr_running(struct rq *rq, unsigned count)
 {
 	rq->nr_running -= count;
+	walt_hyst_nr_prod(cpu_of(rq), rq->nr_running + count, rq->nr_running);
 	/* Check if we still need preemption */
 	sched_update_tick_dependency(rq);
 }
@@ -1953,7 +1979,22 @@ static inline unsigned long capacity_orig_of(int cpu)
 
 extern unsigned int sysctl_sched_use_walt_cpu_util;
 extern unsigned int walt_ravg_window;
+void walt_early_detect(struct rq *rq);
+bool walt_rtg_active(void);
+bool walt_task_skip_min(struct task_struct *p);
+void walt_grp_sync(struct task_struct *p);
+void walt_grp_task_dead(struct task_struct *p);
+static inline bool walt_task_in_grp(struct task_struct *p)
+{
+	return READ_ONCE(p->walt_grp) != NULL;
+}
+unsigned long walt_top_task_util(int cpu);
+bool walt_rotation_enabled(void);
+DECLARE_PER_CPU(int, walt_nr_rtg_hp);
+bool walt_try_yield(void);
+bool walt_yield_prev_cpu(struct task_struct *p, int prev_cpu);
 extern bool walt_disabled;
+extern unsigned int walt_quiet_state;
 
 #endif
 
@@ -2340,3 +2381,27 @@ walt_task_in_cum_window_demand(struct rq *rq, struct task_struct *p)
 extern unsigned int capacity_margin;
 unsigned long cpu_util_freq(int cpu);
 extern struct cpumask min_cap_cpu_mask;
+
+#ifdef CONFIG_SCHED_WALT
+DECLARE_PER_CPU(u64, rt_task_arrival_time);
+#endif
+
+#ifdef CONFIG_SPRD_CORE_CTL
+bool walt_is_state1(void);
+#else
+static inline bool walt_is_state1(void)
+{
+	return false;
+}
+#endif
+
+#ifdef CONFIG_SPRD_CORE_CTL
+bool walt_sbt_on(void);
+#else
+static inline bool walt_sbt_on(void)
+{
+	return false;
+}
+#endif
+
+unsigned int walt_misfit_avg(int cpu);

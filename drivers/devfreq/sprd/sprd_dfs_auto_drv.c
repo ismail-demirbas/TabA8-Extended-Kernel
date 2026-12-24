@@ -383,7 +383,6 @@ int scene_dfs_request(char *scenario)
 {
 	struct scene_freq *scene;
 	int err;
-	struct device *dev = g_dfs_data->dev;
 
 	if (g_dfs_data == NULL)
 		return -ENOENT;
@@ -391,7 +390,7 @@ int scene_dfs_request(char *scenario)
 		return -ENOENT;
 	scene = find_scene(scenario);
 	if (scene == NULL) {
-		dev_err(dev, "request dfs!the scene: %s is invalid\n",
+		dev_err(g_dfs_data->dev, "request dfs!the scene: %s is invalid\n",
 			scenario);
 		return -EINVAL;
 	}
@@ -409,7 +408,6 @@ int scene_exit(char *scenario)
 {
 	struct scene_freq *scene;
 	int err;
-	struct device *dev = g_dfs_data->dev;
 
 	if (g_dfs_data == NULL)
 		return -ENOENT;
@@ -417,7 +415,7 @@ int scene_exit(char *scenario)
 		return -ENOENT;
 	scene = find_scene(scenario);
 	if (scene == NULL) {
-		dev_err(dev, "exit scene: %s is invalid\n", scenario);
+		dev_err(g_dfs_data->dev, "exit scene: %s is invalid\n", scenario);
 		return -EINVAL;
 	}
 	del_scene(scene);
@@ -435,7 +433,6 @@ int change_scene_freq(char *scenario, unsigned int freq)
 {
 	struct scene_freq *scene;
 	int err;
-	struct device *dev = g_dfs_data->dev;
 
 	if (g_dfs_data == NULL)
 		return -ENOENT;
@@ -443,7 +440,7 @@ int change_scene_freq(char *scenario, unsigned int freq)
 		return -ENOENT;
 	scene = find_scene(scenario);
 	if (scene == NULL) {
-		dev_err(dev, "change freq!the scene: %s is invalid\n",
+		dev_err(g_dfs_data->dev, "change freq!the scene: %s is invalid\n",
 			scenario);
 		return -EINVAL;
 	}

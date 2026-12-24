@@ -39,6 +39,7 @@ struct schedtune {
 #ifdef CONFIG_SCHED_WALT
 	int account_wait_time;
 	int init_task_load_pct;
+	int colocate;
 #endif
 	int prefer_active;
 };
@@ -468,6 +469,52 @@ int schedtune_prefer_idle(struct task_struct *p)
 }
 
 #ifdef CONFIG_SCHED_WALT
+int schedtune_colocate(struct task_struct *p)
+{
+	struct schedtune *st;
+	int colocate;
+
+	if (unlikely(!schedtune_initialized))
+		return 0;
+
+	rcu_read_lock();
+	st = task_schedtune(p);
+	colocate = st->colocate;
+#ifdef CONFIG_CGROUP_SCHED
+	if (!colocate) {
+		struct cgroup *cg = task_group(p)->css.cgroup;
+
+		colocate = cg && cg->kn && !strcmp(cg->kn->name, "top-app");
+	}
+#endif
+	rcu_read_unlock();
+
+	return colocate;
+}
+
+static u64
+colocate_read(struct cgroup_subsys_state *css, struct cftype *cft)
+{
+	return css_st(css)->colocate;
+}
+
+static int
+colocate_write(struct cgroup_subsys_state *css, struct cftype *cft,
+	       u64 colocate)
+{
+	struct css_task_iter it;
+	struct task_struct *p;
+
+	css_st(css)->colocate = !!colocate;
+
+	css_task_iter_start(css, 0, &it);
+	while ((p = css_task_iter_next(&it)))
+		walt_grp_sync(p);
+	css_task_iter_end(&it);
+
+	return 0;
+}
+
 int schedtune_account_wait_time(struct task_struct *p)
 {
 	struct schedtune *st;
@@ -644,6 +691,11 @@ static struct cftype files[] = {
 		.read_u64 = init_task_load_pct_read,
 		.write_u64 = init_task_load_pct_write,
 	},
+	{
+		.name = "colocate",
+		.read_u64 = colocate_read,
+		.write_u64 = colocate_write,
+	},
 #endif
 	{
 		.name = "prefer_active",
@@ -734,11 +786,25 @@ schedtune_css_free(struct cgroup_subsys_state *css)
 	kfree(st);
 }
 
+#ifdef CONFIG_SCHED_WALT
+static void schedtune_attach(struct cgroup_taskset *tset)
+{
+	struct cgroup_subsys_state *css;
+	struct task_struct *p;
+
+	cgroup_taskset_for_each(p, css, tset)
+		walt_grp_sync(p);
+}
+#endif
+
 struct cgroup_subsys schedtune_cgrp_subsys = {
 	.css_alloc	= schedtune_css_alloc,
 	.css_free	= schedtune_css_free,
 	.can_attach     = schedtune_can_attach,
 	.cancel_attach  = schedtune_cancel_attach,
+#ifdef CONFIG_SCHED_WALT
+	.attach		= schedtune_attach,
+#endif
 	.legacy_cftypes	= files,
 	.early_init	= 1,
 };

@@ -258,6 +258,10 @@ static int sysrq_sysctl_handler(struct ctl_table *table, int write,
 
 #endif
 
+extern unsigned int sysctl_sched_suppress_region2;
+unsigned int sysctl_em_inflate_pct = 100;
+unsigned int sysctl_em_inflate_thres = 1024;
+
 static struct ctl_table kern_table[];
 static struct ctl_table vm_table[];
 static struct ctl_table fs_table[];
@@ -356,6 +360,21 @@ static int bpf_stats_handler(struct ctl_table *table, int write,
 }
 #endif
 
+#ifdef CONFIG_SCHED_WALT
+extern unsigned int walt_window_stats_policy;
+extern unsigned int sysctl_sched_task_unfilter_ms;
+extern unsigned int sysctl_sched_min_task_util_for_colocation;
+extern int sysctl_sched_walt_window_ticks;
+extern int sysctl_sched_task_load_boost[2];
+int walt_window_ticks_handler(struct ctl_table *table, int write,
+			      void __user *buffer, size_t *lenp, loff_t *ppos);
+int walt_task_load_boost_handler(struct ctl_table *table, int write,
+				 void __user *buffer, size_t *lenp, loff_t *ppos);
+static int walt_policy_max = 3;
+extern unsigned int sysctl_sched_force_frequent_yielder;
+extern unsigned int sysctl_sched_frame_rate;
+#endif
+
 static struct ctl_table kern_table[] = {
 	{
 		.procname	= "sched_child_runs_first",
@@ -399,6 +418,191 @@ static struct ctl_table kern_table[] = {
 		.proc_handler	= proc_dointvec,
 	},
 	{
+		.procname	= "sched_group_upmigrate",
+		.data		= &sysctl_sched_group_upmigrate,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_group_downmigrate",
+		.data		= &sysctl_sched_group_downmigrate,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_capacity_margin_down",
+		.data		= &sysctl_sched_capacity_margin_down,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_low_latency",
+		.data		= (void *)0L,
+		.mode		= 0644,
+		.proc_handler	= sched_task_param_handler,
+	},
+	{
+		.procname	= "sched_per_task_boost",
+		.data		= (void *)1L,
+		.mode		= 0644,
+		.proc_handler	= sched_task_param_handler,
+	},
+	{
+		.procname	= "sched_per_task_boost_period_ms",
+		.data		= (void *)2L,
+		.mode		= 0644,
+		.proc_handler	= sched_task_param_handler,
+	},
+	{
+		.procname	= "sched_pipeline",
+		.data		= (void *)3L,
+		.mode		= 0644,
+		.proc_handler	= sched_task_param_handler,
+	},
+	{
+		.procname	= "sched_low_latency_task_threshold",
+		.data		= &sysctl_sched_low_latency_task_threshold,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_mvp_prio",
+		.data		= &sysctl_sched_mvp_prio,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_idle_enough",
+		.data		= &sysctl_sched_idle_enough,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_cluster_util_thres_pct",
+		.data		= &sysctl_sched_cluster_util_thres_pct,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_max_freq_partial_halt",
+		.data		= &sysctl_sched_max_freq_partial_halt,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_asym_cap_sibling_mask",
+		.data		= &sysctl_sched_asym_cap_sibling_mask,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_reduce_affinity",
+		.data		= sysctl_sched_reduce_affinity,
+		.maxlen		= sizeof(sysctl_sched_reduce_affinity),
+		.mode		= 0644,
+		.proc_handler	= sched_reduce_affinity_handler,
+	},
+	{
+		.procname	= "sched_walt_quiet",
+		.data		= &walt_quiet_state,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_pipeline_busy_boost_pct",
+		.data		= &sysctl_pipeline_busy_boost_pct,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_lrpb_active_ms",
+		.data		= sysctl_sched_lrpb_active_ms,
+		.maxlen		= sizeof(sysctl_sched_lrpb_active_ms),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_trailblazer_floor_freq",
+		.data		= sysctl_sched_trailblazer_floor_freq,
+		.maxlen		= sizeof(sysctl_sched_trailblazer_floor_freq),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_silver_rt_spread",
+		.data		= &sysctl_sched_silver_rt_spread,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_long_running_rt_task_ms",
+		.data		= &sysctl_sched_long_running_rt_task_ms,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= sched_long_running_rt_task_ms_handler,
+	},
+	{
+		.procname	= "sched_suppress_region2",
+		.data		= &sysctl_sched_suppress_region2,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_em_inflate_pct",
+		.data		= &sysctl_em_inflate_pct,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_em_inflate_thres",
+		.data		= &sysctl_em_inflate_thres,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_many_wakeup_threshold",
+		.data		= &sysctl_sched_many_wakeup_threshold,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_enforce_high_irq_cpus",
+		.data		= &sysctl_sched_enforce_high_irq_cpus,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec,
+	},
+	{
+		.procname	= "sched_boost",
+		.data		= &sysctl_sched_boost,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= walt_sched_boost_handler,
+	},
+	{
+		.procname	= "sched_walt_rotate_big_tasks",
+		.data		= &sysctl_sched_walt_rotate_big_tasks,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
 		.procname	= "sched_walt_init_task_load_pct",
 		.data		= &sysctl_sched_walt_init_task_load_pct,
 		.maxlen		= sizeof(unsigned int),
@@ -427,6 +631,57 @@ static struct ctl_table kern_table[] = {
 		.maxlen         = sizeof(unsigned int),
 		.mode           = 0644,
 		.proc_handler   = proc_dointvec,
+	},
+	{
+		.procname	= "sched_window_stats_policy",
+		.data		= &walt_window_stats_policy,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &zero,
+		.extra2		= &walt_policy_max,
+	},
+	{
+		.procname	= "sched_task_unfilter_period_ms",
+		.data		= &sysctl_sched_task_unfilter_ms,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_min_task_util_for_colocation",
+		.data		= &sysctl_sched_min_task_util_for_colocation,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_ravg_window_nr_ticks",
+		.data		= &sysctl_sched_walt_window_ticks,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= walt_window_ticks_handler,
+	},
+	{
+		.procname	= "task_load_boost",
+		.data		= sysctl_sched_task_load_boost,
+		.maxlen		= sizeof(sysctl_sched_task_load_boost),
+		.mode		= 0644,
+		.proc_handler	= walt_task_load_boost_handler,
+	},
+	{
+		.procname	= "sched_force_frequent_yielder",
+		.data		= &sysctl_sched_force_frequent_yielder,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "sched_frame_rate",
+		.data		= &sysctl_sched_frame_rate,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname       = "sched_walt_io_is_busy",

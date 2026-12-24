@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "sched.h"
-#include "walt.h"
+#include "walt/walt.h"
 
 /*
  * stop-task scheduling class.

@@ -275,9 +275,19 @@ int cpuidle_enter_state(struct cpuidle_device *dev, struct cpuidle_driver *drv,
  * 'false' boolean value if the scheduler tick should not be stopped before
  * entering the returned state.
  */
+#ifdef CONFIG_SCHED_WALT
+bool walt_lpm_disallowed(int cpu);
+#endif
+
 int cpuidle_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 		   bool *stop_tick)
 {
+#ifdef CONFIG_SCHED_WALT
+	if (walt_lpm_disallowed(dev->cpu)) {
+		*stop_tick = false;
+		return 0;
+	}
+#endif
 	return cpuidle_curr_governor->select(drv, dev, stop_tick);
 }
 

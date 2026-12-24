@@ -1,0 +1,9 @@
+obj-$(CONFIG_SCHED_WALT) += walt.o
+obj-$(CONFIG_CPU_FREQ_GOV_WALT) += cpufreq_walt.o
+obj-$(CONFIG_SCHED_WALT) += walt_smart.o
+obj-$(CONFIG_SCHED_WALT) += walt_lb.o
+obj-$(CONFIG_SCHED_WALT) += walt_hyst.o
+obj-$(CONFIG_SCHED_WALT) += walt_boost.o
+obj-$(CONFIG_SCHED_WALT) += voter.o
+obj-$(CONFIG_PREEMPTIRQ_LONG) += preemptirq_long.o
+obj-$(CONFIG_SCHED_WALT) += walt_stats.o
