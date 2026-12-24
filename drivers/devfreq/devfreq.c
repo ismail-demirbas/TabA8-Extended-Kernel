@@ -10,6 +10,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/moduleparam.h>
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/errno.h>
@@ -218,6 +219,78 @@ static int devfreq_notify_transition(struct devfreq *devfreq,
 
 /* Load monitoring helper functions for governors use */
 
+int update_devfreq(struct devfreq *devfreq);
+
+static struct devfreq *gpu_devfreq;
+static int gpu_boost_level = 4;
+static bool gpu_boost_held;
+static unsigned int gpu_boost_step_ms = 150;
+module_param(gpu_boost_step_ms, uint, 0644);
+static unsigned int gpu_boost_hold_ms = 300;
+module_param(gpu_boost_hold_ms, uint, 0644);
+static bool gpu_boost_new;
+
+static void devfreq_gpu_boost_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(gpu_boost_work, devfreq_gpu_boost_fn);
+
+static unsigned long devfreq_gpu_floor(struct devfreq *df, int level)
+{
+	unsigned long freq = df->max_freq;
+
+	while (level--) {
+		unsigned long next = 0;
+		unsigned int i;
+
+		for (i = 0; i < df->profile->max_state; i++) {
+			unsigned long f = df->profile->freq_table[i];
+
+			if (f < freq && f > next)
+				next = f;
+		}
+		if (!next)
+			break;
+		freq = next;
+	}
+
+	return freq;
+}
+
+static void devfreq_gpu_boost_fn(struct work_struct *work)
+{
+	struct devfreq *df = READ_ONCE(gpu_devfreq);
+	int level = READ_ONCE(gpu_boost_level);
+
+	if (!df)
+		return;
+
+	if (!xchg(&gpu_boost_new, false))
+		level = min(level + 1, 4);
+	WRITE_ONCE(gpu_boost_level, level);
+
+	mutex_lock(&df->lock);
+	if (!df->stop_polling)
+		update_devfreq(df);
+	mutex_unlock(&df->lock);
+
+	if (level < 4)
+		queue_delayed_work(system_highpri_wq, &gpu_boost_work,
+						   msecs_to_jiffies(level ? gpu_boost_step_ms : gpu_boost_hold_ms));
+}
+
+void devfreq_gpu_boost(bool on)
+{
+	if (READ_ONCE(gpu_boost_held) == on)
+		return;
+
+	WRITE_ONCE(gpu_boost_held, on);
+	if (!on)
+		return;
+
+	WRITE_ONCE(gpu_boost_level, 0);
+	WRITE_ONCE(gpu_boost_new, true);
+	mod_delayed_work(system_highpri_wq, &gpu_boost_work, 0);
+}
+
 /**
  * update_devfreq() - Reevaluate the device and configure frequency.
  * @devfreq:	the devfreq instance.
@@ -252,6 +325,13 @@ int update_devfreq(struct devfreq *devfreq)
 	 * max_freq
 	 * min_freq
 	 */
+
+	if (devfreq == gpu_devfreq) {
+		int level = READ_ONCE(gpu_boost_level);
+
+		if (level < 4)
+			freq = max(freq, devfreq_gpu_floor(devfreq, level));
+	}
 
 	if (devfreq->min_freq && freq < devfreq->min_freq) {
 		freq = devfreq->min_freq;
@@ -323,7 +403,13 @@ static void devfreq_monitor(struct work_struct *work)
  */
 void devfreq_monitor_start(struct devfreq *devfreq)
 {
-	INIT_DEFERRABLE_WORK(&devfreq->work, devfreq_monitor);
+	if (strstr(dev_name(devfreq->dev.parent), "gpu"))
+		WRITE_ONCE(gpu_devfreq, devfreq);
+
+	if (!strcmp(devfreq->governor->name, "simple_ondemand"))
+		INIT_DELAYED_WORK(&devfreq->work, devfreq_monitor);
+	else
+		INIT_DEFERRABLE_WORK(&devfreq->work, devfreq_monitor);
 	if (devfreq->profile->polling_ms)
 		queue_delayed_work(devfreq_wq, &devfreq->work,
 			msecs_to_jiffies(devfreq->profile->polling_ms));
@@ -340,6 +426,11 @@ EXPORT_SYMBOL(devfreq_monitor_start);
  */
 void devfreq_monitor_stop(struct devfreq *devfreq)
 {
+	if (devfreq == gpu_devfreq) {
+		WRITE_ONCE(gpu_devfreq, NULL);
+		cancel_delayed_work_sync(&gpu_boost_work);
+	}
+
 	cancel_delayed_work_sync(&devfreq->work);
 }
 EXPORT_SYMBOL(devfreq_monitor_stop);

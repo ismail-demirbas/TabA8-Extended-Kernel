@@ -1,4 +1,5 @@
 #include <linux/input/input_booster.h>
+#include <linux/devfreq.h>
 #include <linux/pm_qos.h>
 #include <linux/moduleparam.h>
 #include <linux/sched/sysctl.h>
@@ -67,6 +68,7 @@ void ib_set_booster(long* qos_values)
 		switch(res_type) {
 		case CPUFREQ:
 			pm_qos_update_request(&cpufreq_big_min_qos, value);
+			devfreq_gpu_boost(true);
 			pm_qos_update_request(&cpufreq_little_min_qos, LITTLE_CPU_FREQ);
 			if (boost_on_input &&
 			    boost_on_input > 0 && !walt_set_boost(boost_on_input))
@@ -107,6 +109,7 @@ void ib_release_booster(long *rel_flags)
 
 		switch(res_type) {
 		case CPUFREQ:
+			devfreq_gpu_boost(false);
 			pm_qos_update_request(&cpufreq_big_min_qos, PM_QOS_FREQ_MIN_DEFAULT_VALUE);
 			pm_qos_update_request(&cpufreq_little_min_qos, PM_QOS_FREQ_MIN_DEFAULT_VALUE);
 			if (boost_held) {

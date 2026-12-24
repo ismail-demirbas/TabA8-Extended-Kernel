@@ -374,4 +374,10 @@ static inline int devfreq_update_stats(struct devfreq *df)
 }
 #endif /* CONFIG_PM_DEVFREQ */
 
+#ifdef CONFIG_PM_DEVFREQ
+void devfreq_gpu_boost(bool on);
+#else
+static inline void devfreq_gpu_boost(bool on) { }
+#endif
+
 #endif /* __LINUX_DEVFREQ_H__ */
